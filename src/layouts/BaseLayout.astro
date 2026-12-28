@@ -1,46 +1,38 @@
 ---
-import { ClientRouter } from 'astro:transitions';
+import '../styles/global.css';
 
 interface Props {
   title: string;
   description: string;
   lang?: 'en' | 'ru';
-  ogImage?: string;
+  noindex?: boolean;
 }
 
-const { title, description, lang = 'en', ogImage = '/og/projects.jpg' } = Astro.props;
-const ogImageUrl = new URL(ogImage, Astro.site).href;
+const { title, description, lang = 'en', noindex = false } = Astro.props;
 const canonicalUrl = new URL(Astro.url.pathname, Astro.site).href;
 ---
 
 <!DOCTYPE html>
 <html lang={lang}>
   <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#f5f5f7">
-    <meta name="description" content={description}>
-    {lang === 'ru' && <meta name="robots" content="noindex, nofollow" />}
-    <meta property="og:type" content="website">
-    <meta property="og:title" content={title}>
-    <meta property="og:description" content={description}>
-    <meta property="og:image" content={ogImageUrl}>
-    <meta property="og:url" content={canonicalUrl}>
-    <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content={title}>
-    <meta name="twitter:description" content={description}>
-    <meta name="twitter:image" content={ogImageUrl}>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
-    <link rel="canonical" href={canonicalUrl}>
-    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32x32.png">
-    <link rel="icon" type="image/png" sizes="16x16" href="/assets/icons/favicon-16x16.png">
-    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/favicon-180x180.png">
-    <link rel="manifest" href="/manifest.json">
-    <link rel="stylesheet" href="/assets/css/base.css">
-    <link rel="stylesheet" href="/assets/css/sidebar.css">
-    <link rel="stylesheet" href="/assets/css/theme-apple.css">
-    <ClientRouter />
-    <slot name="head" />
+    <meta name="description" content={description} />
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
+    <meta name="theme-color" content="#e6effb" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0a2675" media="(prefers-color-scheme: dark)" />
+    <link rel="canonical" href={canonicalUrl} />
+    <link rel="preload" href="/fonts/IBMPlexMono-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/assets/icons/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/favicon-180x180.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta name="twitter:card" content="summary" />
   </head>
   <body>
     <slot />

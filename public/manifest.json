@@ -1,20 +1,20 @@
 {
-    "name": "Artem Androsov — Portfolio",
-    "short_name": "Art Androsov",
-    "icons": [
-        {
-            "src": "./assets/icons/favicon-192x192.png",
-            "sizes": "192x192",
-            "type": "image/png"
-        },
-        {
-            "src": "./assets/icons/favicon-512x512.png",
-            "sizes": "512x512",
-            "type": "image/png"
-        }
-    ],
-    "start_url": "./index.html",
-    "display": "standalone",
-    "background_color": "#ffffff",
-    "theme_color": "#121212"
+  "name": "Art Androsov",
+  "short_name": "Art Androsov",
+  "icons": [
+    {
+      "src": "/assets/icons/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/assets/icons/favicon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#e6effb",
+  "theme_color": "#e6effb"
 }

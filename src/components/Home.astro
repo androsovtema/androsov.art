@@ -1,0 +1,75 @@
+---
+interface Props {
+  name: string;
+  otherLang: { label: string; href: string; lang: 'en' | 'ru' };
+}
+
+const { name, otherLang } = Astro.props;
+
+const links = [
+  { label: 'Email', href: 'mailto:art.androsov@gmail.com' },
+  { label: 'Telegram', href: 'https://t.me/androsovart' },
+  { label: 'LinkedIn', href: 'https://www.linkedin.com/in/artandrosov/' },
+  { label: 'YouTube', href: 'https://www.youtube.com/@wedesignerz' },
+];
+---
+
+<header>
+  <picture>
+    <source srcset="/portrait-dark.webp" media="(prefers-color-scheme: dark)" />
+    <img src="/portrait-light.webp" alt="" width="96" height="96" decoding="async" />
+  </picture>
+  <h1>{name}</h1>
+</header>
+
+<main>
+  <slot />
+</main>
+
+<footer>
+  <p>
+    <span aria-hidden="true">[↗]: </span>{links.map(({ label, href }, i) => (
+      <Fragment>{i > 0 && ', '}<a href={href} rel="me noopener" target={href.startsWith('http') ? '_blank' : undefined}>{label}</a></Fragment>
+    ))}
+  </p>
+  <p><a href={otherLang.href} hreflang={otherLang.lang} lang={otherLang.lang}>{otherLang.label}</a></p>
+</footer>
+
+<style>
+  img {
+    display: block;
+  }
+
+  h1 {
+    margin-top: 2em;
+    font-size: 1em;
+    font-weight: 400;
+    color: var(--theme-sub-text);
+  }
+
+  main {
+    margin: 1em 0 3em;
+  }
+
+  main :global(p + p) {
+    margin-top: 1em;
+  }
+
+  footer {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5em 2ch;
+    padding-top: 1em;
+    color: var(--theme-sub-text);
+  }
+
+  footer::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    width: 25%;
+    border-top: 1px solid var(--theme-sub-text);
+  }
+</style>
