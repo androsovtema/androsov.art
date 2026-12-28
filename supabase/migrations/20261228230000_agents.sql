@@ -19,14 +19,17 @@ alter table public.journal drop constraint journal_action_check;
 alter table public.journal add constraint journal_action_check check (action in
   ('create', 'save', 'publish', 'hide', 'remove', 'restore', 'done', 'undone', 'reply', 'allow', 'pay', 'link', 'unlink'));
 
--- Every change gives a record a new version, whoever makes it: the page, an agent or the script
+-- Every change of the content gives a record a new version, whoever makes it: the page, an agent or the script.
+-- What the client says about it does not
 create function public.stamp_record() returns trigger language plpgsql set search_path = '' as $$
 begin
   new.updated_at := clock_timestamp();
   return new;
 end $$;
 revoke execute on function public.stamp_record() from public, anon, authenticated;
-create trigger stamp_record before update on public.records for each row execute function public.stamp_record();
+create trigger stamp_record before update on public.records for each row
+  when ((old.draft, old.live, old.week, old.person_id, old.deleted_at) is distinct from (new.draft, new.live, new.week, new.person_id, new.deleted_at))
+  execute function public.stamp_record();
 
 -- `stamps`: the versions somebody has looked at, in the order of `ids`. If one has changed since, nothing is shown
 drop function public.publish_records(uuid, uuid[], uuid, text);

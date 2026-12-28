@@ -112,7 +112,7 @@ const FIELDS: Record<string, string> = {
   cover: 'обложка', status: 'статус', need: 'что нужно от клиента', answers: 'готовые ответы', due: 'срок', source: 'откуда задача',
 };
 /** One line of the list a person says yes to */
-function lineFor({ kind, week, person, content: { title, text, note, items = [] }, changed }: Shown) {
+function lineFor({ kind, week, person, content: { title, text, note, need, answers, items = [] }, changed }: Shown) {
   const words = [text, kind === 'material' && note].filter(Boolean).join(' ');
   const counted = ([['image', 'картинок'], ['file', 'файлов'], ['link', 'ссылок']] as const)
     .map(([type, name]) => [items.filter((item) => item.type === type).length, name] as const).filter(([count]) => count);
@@ -121,6 +121,8 @@ function lineFor({ kind, week, person, content: { title, text, note, items = [] 
     changed && `новый вариант, изменилось: ${changed.map((name) => FIELDS[name] ?? name).join(', ')}`,
     counted.length > 0 && counted.map(([count, name]) => `${name}: ${count}`).join(', '),
     words && `текст: ${words.length > 300 ? `${words.slice(0, 300)}…` : words}`,
+    need && `просим клиента: ${need}`,
+    Array.isArray(answers) && answers.length > 0 && `готовые ответы: ${answers.join(', ')}`,
   ].filter(Boolean).join('; ');
 }
 
@@ -421,19 +423,19 @@ function serverFor(person: { id: string; name: string }, via: string) {
     const { records, comments } = await pageOf(access);
     const comment = comments.find((one) => one.id === id);
     if (!comment) return explain({ status: 404 });
+    const isThere = records.find((one) => one.id === comment.record_id)?.content.items?.some((item) => item.type === 'image' && item.id === comment.item);
+    // Next to the mark it answers, so both can be seen
+    const place = isThere ? { item: comment.item, x: comment.x! > 96 ? comment.x! - 4 : comment.x! + 4, y: comment.y } : { item: null, x: null, y: null };
     // An agent whose connection broke sends the same again
-    if (comments.some((one) => one.team && one.record_id === comment.record_id && one.body === text)) return say('Такой ответ у клиента уже есть, второй раз не отправляю');
+    const isSent = comments.some((one) => one.team && one.record_id === comment.record_id && one.body === text &&
+      one.created_at > comment.created_at && one.item === place.item && one.x === place.x && one.y === place.y);
+    if (isSent) return say('Такой ответ у клиента уже есть, второй раз не отправляю');
     const question = await questionOf([access.project_id, id, text], given, [
       `Клиент сразу увидит ответ на «${comment.body.slice(0, 200)}» от имени ${person.name}:`, text,
       ...(await findDoubts(access, [text])), 'Отправить?',
     ]);
     if (question) return question;
-    const isThere = records.find((one) => one.id === comment.record_id)?.content.items?.some((item) => item.type === 'image' && item.id === comment.item);
-    const done = await handle(access, {
-      action: 'comment', record: comment.record_id, body: text,
-      // Next to the mark it answers, so both can be seen
-      ...(isThere && { item: comment.item, x: comment.x! > 96 ? comment.x! - 4 : comment.x! + 4, y: comment.y }),
-    });
+    const done = await handle(access, { action: 'comment', record: comment.record_id, body: text, ...(isThere && place) });
     if (done.status >= 300) return explain(done);
     await log(access, 'reply', { record_id: comment.record_id });
     await allow(access, given, comment.record_id);

@@ -1,8 +1,9 @@
 // Project pages from the command line. Needs .env with SUPABASE_URL and SUPABASE_SECRET_KEY.
 // Run without arguments to see the commands. What a client reads changes only with `publish`.
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import sharp from 'sharp';
@@ -111,6 +112,25 @@ async function readAll(name) {
     if (!page.length) return rows;
     rows.push(...page);
   }
+}
+
+/** Somebody may be writing meanwhile: two equal readings in a row are one moment */
+async function readBase() {
+  let last;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const tables = {};
+    for (const name of Object.keys(TABLES)) tables[name] = await readAll(name);
+    if (isDeepStrictEqual(tables, last)) return tables;
+    last = tables;
+  }
+  throw new Problem('Базу всё время меняют, копия не получилась. Повтори через несколько минут');
+}
+
+/** An interrupted writing must not look like a finished file */
+async function writeWhole(folder, name, data) {
+  const unfinished = path.join(folder, `${name}.part`);
+  await writeFile(unfinished, data);
+  await rename(unfinished, path.join(folder, name));
 }
 
 async function storedFiles(folder) {
@@ -560,8 +580,10 @@ const commands = {
 
   async backup(folder) {
     check(folder, 'Укажи папку для копии');
-    const tables = {};
-    for (const name of Object.keys(TABLES)) tables[name] = await readAll(name);
+    // The repository is public, and a copy holds addresses, sums and the words of clients
+    const outside = path.relative(fileURLToPath(new URL('../', import.meta.url)), path.resolve(folder));
+    check(outside.startsWith('..'), 'Копию нельзя класть в папку сайта: репозиторий публичный');
+    const tables = await readBase();
     let added = 0;
     for (const { id } of tables.projects) {
       const place = path.join(folder, 'files', id);
@@ -576,14 +598,14 @@ const commands = {
           check(response.ok, `Файл ${name}: хранилище ответило ${response.status}`);
           return Buffer.from(await response.arrayBuffer());
         });
-        await writeFile(path.join(place, name), data);
+        await writeWhole(place, name, data);
         added++;
       });
     }
     // Written last: a copy exists only when its files are already here
-    const file = path.join(folder, `${new Date().toISOString().slice(0, 16).replace(':', '-')}.json`);
-    await writeFile(file, JSON.stringify(tables));
-    console.log(`${file}\nпроектов: ${tables.projects.length}, записей: ${tables.records.length}, комментариев: ${tables.record_comments.length}, новых файлов: ${added}`);
+    const file = `${new Date().toISOString().slice(0, 16).replace(':', '-')}.json`;
+    await writeWhole(folder, file, JSON.stringify(tables));
+    console.log(`${path.join(folder, file)}\nпроектов: ${tables.projects.length}, записей: ${tables.records.length}, комментариев: ${tables.record_comments.length}, новых файлов: ${added}`);
   },
 
   async restore(folder, copy) {
@@ -592,7 +614,7 @@ const commands = {
     const tables = JSON.parse(await readFile(path.join(folder, copy), 'utf8'));
     for (const { id } of tables.projects) {
       const place = path.join(folder, 'files', id);
-      await eachOf(await readdir(place), async (name) => {
+      await eachOf((await readdir(place)).filter((name) => !name.endsWith('.part')), async (name) => {
         const data = await readFile(path.join(place, name));
         const type = TYPES[path.extname(name)] ?? 'application/octet-stream';
         await patiently(() => api(`/storage/v1/object/projects/${id}/${name}`, {
