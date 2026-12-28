@@ -957,7 +957,8 @@ function controlsView(record: AnyRecord) {
 function weekControls(week: Week, records: EntryRecord[]) {
   const { payment } = week;
   const waiting = records.filter((record) => record.draft && record.mine);
-  const partOf = ({ name, hours, amount }: Part) => [name, formatHours(hours), amount !== null && formatMoney(amount)].filter(Boolean).join(' ');
+  const sumOf = (amount: number | null, hours: number | null) =>
+    [amount !== null && formatMoney(amount), hours !== null && formatHours(hours)].filter(Boolean).join(', ');
   const setPayment = (status: 'ready' | 'not_ready') => () => manage('pay', { week: week.from, status, shown: payment?.status });
   const takeBack = async () => {
     if (confirm('Снять отметку «Оплачено»? Клиент снова увидит неделю к оплате')) await setPayment('ready')();
@@ -965,8 +966,9 @@ function weekControls(week: Week, records: EntryRecord[]) {
   return el(
     'div',
     { className: 'week-pay' },
-    payment && payment.amount !== null && el('p', {}, [formatMoney(payment.amount), payment.hours !== null && formatHours(payment.hours)].filter(Boolean).join(', ')),
-    payment?.parts && payment.parts.length > 1 && el('p', { className: 'quiet' }, payment.parts.map(partOf).join(', ')),
+    payment && payment.amount !== null && el('p', {}, sumOf(payment.amount, payment.hours)),
+    ...(payment?.parts && payment.parts.length > 1 ? payment.parts : []).map(({ name, amount, hours }) =>
+      el('p', { className: 'quiet' }, `${name}: ${sumOf(amount, hours)}`)),
     waiting.length > 0 && actionButton(`${data.owner ? 'Показать неделю клиенту' : 'Показать мои работы клиенту'} (${waiting.length})`, () => publish(waiting), 'button strong'),
     data.owner && payment?.status === 'not_ready' && actionButton('Готово к оплате', setPayment('ready')),
     data.owner && payment?.status === 'ready' && actionButton('Ещё не готово к оплате', setPayment('not_ready')),
