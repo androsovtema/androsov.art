@@ -1,8 +1,8 @@
-/* Client report page, on top of global.css. Everything here is built by scripts/report.ts */
+/* Client project page, on top of global.css. Everything here is built by scripts/project.ts */
 
 body {
-  max-width: 110em;
-  padding: 7em 4em;
+  max-width: 132em;
+  padding: 5em 4em 10em;
 }
 
 .locked {
@@ -15,17 +15,20 @@ body {
 
 h1,
 h2,
-h3 {
+h3,
+h4 {
   font-size: 1em;
   font-weight: 400;
 }
 
-.quiet {
-  color: var(--theme-sub-text);
+ul,
+ol {
+  padding: 0;
+  list-style: none;
 }
 
-#report > header {
-  margin-bottom: 5em;
+.quiet {
+  color: var(--theme-sub-text);
 }
 
 /* Buttons read like the links of the homepage */
@@ -45,71 +48,233 @@ button:disabled {
   cursor: default;
 }
 
-.add,
-.form button,
-#report > button {
+.link {
   text-decoration: underline;
   text-decoration-color: var(--theme-link-underline);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
+  overflow-wrap: anywhere;
 }
 
 button:focus-visible,
-summary:focus-visible,
+select:focus-visible,
 .comment:focus-visible {
   outline: 2px solid var(--theme-text);
   outline-offset: 3px;
 }
 
-/* Weeks */
-
-.week {
-  margin-bottom: 1.667em;
+.part {
+  outline: none;
+  scroll-margin-top: 5em;
 }
 
-.week[open] {
-  margin-bottom: 7em;
+.tag {
+  display: inline-block;
+  padding: 0 0.6ch;
+  background: var(--color-sky-medium);
+  color: var(--theme-text);
 }
 
-summary {
+.tag.strong {
+  background: var(--theme-text);
+  color: var(--theme-bg);
+}
+
+.actions {
   display: flex;
-  gap: 2ch;
-  width: fit-content;
-  list-style: none;
-  cursor: pointer;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4em 2ch;
 }
 
-summary::-webkit-details-marker {
-  display: none;
-}
+/* The map on the left, the content on the right */
 
-summary::before {
-  content: '[+]';
-  color: var(--theme-sub-text);
-}
-
-[open] > summary::before {
-  content: '[−]';
-}
-
-section {
+#project:has(> .map) {
   display: grid;
-  grid-template-columns: 26em minmax(0, 1fr);
-  gap: 2em 5em;
+  grid-template-columns: 25em minmax(0, 1fr);
+  gap: 5em;
   align-items: start;
-  margin-top: 5em;
 }
 
-.about > * + * {
+.map {
+  position: sticky;
+  top: 5em;
+  max-height: calc(100dvh - 7em);
+  overflow-y: auto;
+}
+
+.map nav {
+  margin-top: 2.5em;
+}
+
+.map nav > ul > li + li {
   margin-top: 0.834em;
 }
 
-.about > h3 + .quiet {
-  margin-top: 0;
+.map .weeks {
+  margin-block: 0.4em 1.25em;
 }
 
-.comments:empty {
-  display: none;
+.map .weeks button {
+  display: flex;
+  justify-content: space-between;
+  gap: 2ch;
+  width: 100%;
+  padding: 0.15em 0.6ch;
+}
+
+.map .weeks [aria-current='true'] {
+  background: var(--color-sky-medium);
+}
+
+.map nav > ul > li > [aria-current='true'] {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+.map .count {
+  margin-top: 2.5em;
+}
+
+.part + .part {
+  margin-top: 9em;
+}
+
+h2 {
+  margin-bottom: 2em;
+}
+
+/* Materials */
+
+.materials {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(20em, 1fr));
+  gap: 3.5em 2.5em;
+}
+
+.material .cover {
+  position: relative;
+  z-index: 2;
+  display: block;
+  margin-bottom: 0.834em;
+  aspect-ratio: 4 / 3;
+  background: var(--color-sky-medium);
+}
+
+.cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.file {
+  display: flex;
+  justify-content: space-between;
+  gap: 2ch;
+}
+
+.file .quiet {
+  flex: none;
+}
+
+/* A week */
+
+.week-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 1em 4ch;
+  margin-bottom: 4em;
+}
+
+select {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--theme-link-underline);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.payment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4em 2ch;
+}
+
+.payment > .form {
+  width: min(100%, 30em);
+}
+
+.day {
+  display: grid;
+  grid-template-columns: 14em minmax(0, 1fr);
+  gap: 1em 3em;
+}
+
+.day + .day {
+  margin-top: 5em;
+}
+
+.day h3 .quiet {
+  display: block;
+}
+
+.works {
+  display: grid;
+  gap: 3.5em;
+}
+
+article .text {
+  max-width: 70ch;
+  margin-top: 0.4em;
+}
+
+h3 .tag,
+h4 .tag,
+.tasks p > .tag:not(:first-child) {
+  margin-left: 1ch;
+}
+
+.works .gallery {
+  margin-block: 1.667em;
+}
+
+.talk {
+  margin-top: 0.834em;
+}
+
+.talk .comments {
+  margin-block: 1.25em;
+}
+
+.talk .form,
+.talk .comments {
+  max-width: 44em;
+}
+
+.talk .form,
+.talk .problem {
+  margin-top: 0.834em;
+}
+
+/* Plan */
+
+.tasks > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10em 20em;
+  gap: 0.4em 3em;
+}
+
+.tasks > li + li {
+  margin-top: 2em;
 }
 
 /* Pictures. They sit above the page grain, so the client sees true colours */
@@ -233,8 +398,6 @@ figcaption,
 .comments {
   display: grid;
   gap: 1.25em;
-  padding: 0;
-  list-style: none;
 }
 
 .comment {
@@ -262,13 +425,6 @@ figcaption,
 .body {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-
-.status {
-  margin-left: 1ch;
-  padding: 0 0.5ch;
-  background: var(--color-sky-medium);
-  color: var(--theme-text);
 }
 
 .form {
@@ -300,12 +456,6 @@ figcaption,
   border-color: var(--theme-text);
 }
 
-.actions {
-  display: flex;
-  align-items: center;
-  gap: 2ch;
-}
-
 .form .main {
   padding: 0.5em 1.25em;
   background: var(--theme-text);
@@ -328,6 +478,10 @@ figcaption,
   border: 0;
   background: var(--theme-bg);
   color: var(--theme-text);
+}
+
+#viewer:focus {
+  outline: none;
 }
 
 #viewer[open] {
@@ -386,6 +540,7 @@ figcaption,
   display: block;
   width: 100%;
   height: 100%;
+  background-size: 100% 100%;
   cursor: crosshair;
 }
 
@@ -413,18 +568,116 @@ figcaption,
   margin-top: 1.5em;
 }
 
+/* Open comments */
+
+#remarks {
+  width: min(46em, calc(100vw - 2em));
+  max-height: calc(100dvh - 4em);
+  margin: auto;
+  padding: 2em;
+  border: 1px solid var(--theme-text);
+  background: var(--theme-bg);
+  color: var(--theme-text);
+}
+
+#remarks::backdrop {
+  background: rgb(20 32 51 / 0.35);
+}
+
+#remarks > header {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 1.667em;
+}
+
+#remarks li + li {
+  margin-top: 1.25em;
+}
+
+#remarks li button {
+  display: grid;
+  width: 100%;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .link:hover,
+  .map nav button:hover > span:first-child,
+  #remarks li button:hover > span:nth-child(2) {
+    text-decoration: underline;
+    text-decoration-color: currentColor;
+    text-underline-offset: 3px;
+  }
+}
+
+@media (width <= 1100px) {
+  .day {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .day h3 .quiet {
+    display: inline;
+    margin-left: 1ch;
+  }
+
+  .tasks > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (width <= 900px) {
   body {
-    padding: 5em 2em;
+    padding: 3em 2em 7em;
   }
 
-  #report > header {
-    margin-bottom: 3em;
+  /* The map becomes one line that stays on top; weeks are picked in the header of the work */
+  #project:has(> .map) {
+    display: block;
   }
 
-  section {
-    grid-template-columns: minmax(0, 1fr);
-    margin-top: 3em;
+  .map {
+    display: contents;
+  }
+
+  .map nav {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 2ch;
+    margin: 1.667em -2em 3em;
+    padding: 0.5em 2em;
+    background: var(--theme-bg);
+  }
+
+  /* The bar lies above the page grain, so it carries its own */
+  .map nav::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: url('/textures/grain.svg');
+    mix-blend-mode: var(--theme-grain-blend);
+    opacity: var(--theme-grain-opacity);
+  }
+
+  .map nav > ul {
+    display: flex;
+    gap: 2.5ch;
+  }
+
+  .map nav > ul > li + li,
+  .map .count {
+    margin-top: 0;
+  }
+
+  .map .weeks {
+    display: none;
+  }
+
+  .part + .part {
+    margin-top: 6em;
   }
 
   #viewer[open] {
@@ -453,7 +706,16 @@ figcaption,
 
 @media (width <= 480px) {
   body {
-    padding: 3em 1em;
+    padding: 2em 1em 6em;
+  }
+
+  .map nav {
+    margin-inline: -1em;
+    padding-inline: 1em;
+  }
+
+  .materials {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .gallery > figure,
@@ -469,7 +731,8 @@ figcaption,
 /* Touch screens: larger targets, and no zoom when a field gets focus */
 @media (pointer: coarse) {
   .form input,
-  .form textarea {
+  .form textarea,
+  select {
     font-size: 16px;
   }
 
@@ -478,11 +741,12 @@ figcaption,
     margin: -0.9em -0.4em;
   }
 
-  .add,
-  .form button,
-  summary {
+  .link,
+  .map nav button,
+  .week-head button,
+  #remarks header button,
+  .form button {
     min-height: 44px;
-    align-items: center;
   }
 
   .mark::after {

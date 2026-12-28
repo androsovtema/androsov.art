@@ -1,5 +1,5 @@
 # A free Supabase project is paused when its database is idle for a week.
-# This asks the report function for nothing several times a day, which makes it query the database.
+# This asks the project function for nothing several times a day, which makes it query the database.
 # GitHub turns schedules off after 60 days without commits: Actions > Keep awake > Enable workflow.
 name: Keep awake
 
@@ -17,4 +17,4 @@ jobs:
     steps:
       - run: >-
           curl --fail --silent --show-error --max-time 30 --retry 4 --retry-all-errors --retry-delay 20
-          "https://zytkbostxlepwrhpmgpo.supabase.co/functions/v1/report?forceFunctionRegion=eu-west-2"
+          "https://zytkbostxlepwrhpmgpo.supabase.co/functions/v1/project?forceFunctionRegion=eu-west-2"
