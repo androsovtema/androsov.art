@@ -278,6 +278,23 @@ article > :is(h3, h5) .tag,
   font-weight: 600;
 }
 
+.entrance > section:not([hidden]) {
+  display: grid;
+  justify-items: start;
+  gap: 24px;
+}
+
+.entrance ul:not(.projects) {
+  padding-left: 1.2em;
+  list-style: disc;
+}
+
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
 /* ---------- top ---------- */
 
 .preview,

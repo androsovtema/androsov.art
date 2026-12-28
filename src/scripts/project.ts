@@ -1022,6 +1022,49 @@ function openLinks() {
   draw().catch((error) => body.replaceChildren(el('p', { className: 'problem' }, explain(error))));
 }
 
+/** Agents of this person: the address they connect to and which are connected now */
+function openAgents() {
+  const address = `${account!.SUPABASE}/functions/v1/mcp`;
+  const copy = el('button', { type: 'button', className: 'button strong' }, 'Скопировать адрес');
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(address);
+    copy.textContent = 'Скопировано';
+  };
+  const body = el('div', { 'aria-live': 'polite' }, el('p', { className: 'quiet' }, 'Загружаю…'));
+  const load = async () => {
+    const agents = await account!.agents();
+    const disconnect = (id: string, name: string) => async () => {
+      if (!confirm(`Отключить «${name}»? Он сразу потеряет доступ`)) return;
+      await account!.disconnect(id);
+      await load();
+    };
+    body.replaceChildren(
+      agents.length
+        ? el('ul', {}, ...agents.map(({ client: { id, name }, granted_at }) =>
+          el(
+            'li',
+            { className: 'row' },
+            el('span', {}, `${name}, подключён ${dateOnlyFormat.format(new Date(granted_at))}`),
+            actionButton('Отключить', disconnect(id, name), 'link'),
+          )))
+        : el('p', {}, 'Агентов пока нет'),
+    );
+  };
+  openPanel(
+    'Мои агенты',
+    el('p', { className: 'quiet' }, 'Агент работает от вашего имени: читает проекты и пишет черновики. Клиенту он показывает только то, что вы подтвердили'),
+    el(
+      'div',
+      { className: 'fresh' },
+      el('p', {}, 'Чтобы подключить агента, добавьте этот адрес в Claude или Codex как новое подключение MCP. Потом откроется вход через Google'),
+      el('input', { value: address, readOnly: true, 'aria-label': 'Адрес для агента', onfocus: ({ target }) => (target as HTMLInputElement).select() }),
+      copy,
+    ),
+    body,
+  );
+  load().catch((error) => body.replaceChildren(el('p', { className: 'problem' }, explain(error))));
+}
+
 interface Step {
   id: number;
   action: string;
@@ -1037,7 +1080,7 @@ interface Step {
 const STEPS: Record<string, string> = {
   create: 'Добавлено', save: 'Изменено', publish: 'Показано клиенту', hide: 'Скрыто от клиента', remove: 'Удалено',
   restore: 'Возвращено', done: 'Комментарий закрыт', undone: 'Комментарий снова открыт', pay: 'Оплата',
-  link: 'Создана ссылка для клиента', unlink: 'Отключена ссылка для клиента',
+  reply: 'Ответ на комментарий', allow: 'Человек ответил агенту', link: 'Создана ссылка для клиента', unlink: 'Отключена ссылка для клиента',
 };
 const TITLES_IN_SIGHT = 3;
 
@@ -1050,6 +1093,7 @@ function openHistory() {
       const [week, status] = detail.split(' ') as [string, 'ready' | 'not_ready'];
       return `неделя ${formatWeek(week)}, ${PAYMENT_LABELS[status].toLowerCase()}`;
     }
+    if (action === 'allow') return `«${detail}»`;
     if (!title) return '';
     return steps.length > TITLES_IN_SIGHT ? plural(steps.length, 'запись', 'записи', 'записей') : steps.map((step) => `«${step.title}»`).join(', ');
   };
@@ -1119,6 +1163,7 @@ function topBar() {
     el('button', { type: 'button', className: 'button', onclick: openHistory }, 'История'),
     data.owner && el('button', { type: 'button', className: 'button', onclick: openLinks }, 'Ссылка для клиента'),
     projects.length > 1 && el('button', { type: 'button', className: 'button', onclick: () => location.assign(location.pathname) }, 'Мои проекты'),
+    account && el('button', { type: 'button', className: 'button', onclick: openAgents }, 'Мои агенты'),
     account && actionButton('Выйти', leave),
   );
 }

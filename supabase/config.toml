@@ -2,7 +2,7 @@ project_id = "androsov-art"
 
 [auth]
 site_url = "https://androsov.art"
-additional_redirect_urls = ["https://androsov.art/project/"]
+additional_redirect_urls = ["https://androsov.art/project/", "https://androsov.art/project/agent/"]
 
 # Only Google. Its client id and secret are kept in the dashboard, not here
 [auth.email]
@@ -13,9 +13,18 @@ enabled = false
 enabled = true
 uri = "pg-functions://postgres/public/only_invited"
 
+# Agents register themselves and get in only after the person agrees on this page of ours
+[auth.oauth_server]
+enabled = true
+authorization_url_path = "/project/agent/"
+allow_dynamic_registration = true
+
 # The functions check the key or the sign-in themselves
 [functions.report]
 verify_jwt = false
 
 [functions.project]
+verify_jwt = false
+
+[functions.mcp]
 verify_jwt = false

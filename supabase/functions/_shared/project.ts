@@ -1,13 +1,8 @@
 // What can be done with a project and who may do it. Every door (the page, the agents) goes through here,
 // so the rules are the same for all of them. Clients get published content, never drafts.
 // The team sees drafts and publishes, but never accepts or pays for the client.
-import { createClient } from 'npm:@supabase/supabase-js@2.89.0';
-
-export const db = createClient(
-  Deno.env.get('SUPABASE_URL')!,
-  JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS')!).default,
-  { auth: { persistSession: false, autoRefreshToken: false } },
-);
+import { db } from './db.ts';
+import { changeItems, coverOf, type Item, Problem, uploadsFor } from './items.ts';
 
 const FILE_SECONDS = 60 * 60;
 const COMMENTS_PER_MINUTE = 10;
@@ -16,19 +11,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** For so long a replaced or removed version can be brought back */
 const KEEP_DAYS = 30;
 
-interface Picture {
-  file: string;
-  thumb: string;
-  original?: string;
-}
-interface Item {
-  type: 'image' | 'file' | 'link';
-  id?: string;
-  picture?: Picture;
-  before?: Picture;
-  file?: string;
-}
 interface Content {
+  title: string;
   day?: string | null;
   hours?: number;
   note?: string;
@@ -220,10 +204,10 @@ async function signFiles(access: Access, rows: Row[]) {
     ...new Set(
       rows.flatMap((row) => {
         const { items = [], cover } = contentOf(access, row);
-        const pictures = items.flatMap((item) => [item.picture, item.before]);
+        const pictures = items.flatMap((item) => (item.type === 'image' ? [item.picture, item.before] : []));
         return [
           cover?.file,
-          ...items.map((item) => item.file),
+          ...items.map((item) => (item.type === 'file' ? item.file : undefined)),
           ...pictures.flatMap((picture) => [picture?.file, picture?.thumb, picture?.original]),
         ].filter((file) => file !== undefined);
       }),
@@ -488,7 +472,7 @@ async function markPaid(access: Access, input: Input): Promise<Result> {
 // ---------- the team's own actions ----------
 
 /** What is written down besides the changes of records: those the database writes itself */
-async function log(access: Access, action: string, more: { record_id?: string; detail?: string } = {}) {
+export async function log(access: Access, action: string, more: { record_id?: string; detail?: string } = {}) {
   must(
     await db.from('journal')
       .insert({ project_id: access.project_id, person_id: access.person?.id ?? null, via: access.via, action, ...more })
@@ -515,36 +499,108 @@ async function change(access: Access, id: string, columns: Record<string, unknow
 }
 
 const TASK_STATUSES = ['doing', 'next', 'waiting', 'paused', 'done'];
-/** What may be edited on the page and how long it may be; files and days are changed by the script */
+/** What may be written and how long it may be */
 const EDITABLE: Record<Row['kind'], Record<string, number>> = {
-  entry: { title: 200, text: 3000, area: 60 },
+  entry: { title: 200, text: 3000, area: 60, note: 100 },
   material: { title: 100, note: 200 },
-  task: { title: 200, text: 1000, need: 300, due: 100 },
+  task: { title: 200, text: 1000, need: 300, due: 100, area: 60, source: 100 },
 };
+/** A new record before anything is written in it. The time is not here: nobody has named it yet */
+const BLANK: Record<Row['kind'], Omit<Content, 'title'> & Record<string, unknown>> = {
+  entry: { day: null, area: '', text: '', note: '', items: [] },
+  material: { note: '', items: [] },
+  task: { text: '', area: '', status: 'next', due: '', need: '', source: '', answers: [] },
+};
+
+function mondayOf(day: string) {
+  const date = new Date(day);
+  date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+  return date.toISOString().slice(0, 10);
+}
+
+/** The changed parts of a draft, or null when something does not fit */
+async function changesOf(access: Access, kind: Row['kind'], old: Partial<Content>, input: Input) {
+  const changes: Record<string, unknown> = {};
+  const fields = Object(input.fields) as Input;
+  for (const [name, limit] of Object.entries(EDITABLE[kind])) {
+    if (!(name in fields)) continue;
+    const value = fields[name] === '' ? '' : cleanText(fields[name], limit);
+    if (value === null || (name === 'title' && !value)) return null;
+    changes[name] = value;
+  }
+  if (kind === 'entry') {
+    if ('hours' in fields) {
+      const { hours } = fields;
+      if (typeof hours !== 'number' || !(hours >= 0 && hours <= 100)) return null;
+      changes.hours = Math.round(hours * 100) / 100;
+    }
+    if ('day' in fields) {
+      if (!isDay(fields.day)) return null;
+      changes.day = fields.day;
+    }
+  }
+  if (kind === 'task') {
+    if ('status' in fields) {
+      if (!TASK_STATUSES.includes(fields.status as string)) return null;
+      changes.status = fields.status;
+    }
+    if ('answers' in fields) {
+      const answers = Array.isArray(fields.answers) && fields.answers.length <= 6 ? fields.answers.map((one) => cleanText(one, 60)) : [null];
+      if (answers.includes(null)) return null;
+      changes.answers = answers;
+    }
+  } else if (input.add !== undefined || input.remove !== undefined) {
+    changes.items = await changeItems(access.project_id, old.items ?? [], input);
+  }
+  if (kind === 'material' && input.cover !== undefined) changes.cover = await coverOf(access.project_id, input.cover);
+  return Object.keys(changes).length ? changes : null;
+}
+
+/** A new draft of the person who is writing. Answers with its id */
+async function create(access: Access, input: Input): Promise<Result> {
+  if (!access.person || typeof input.kind !== 'string' || !Object.hasOwn(BLANK, input.kind)) return BAD;
+  const kind = input.kind as Row['kind'];
+  const changes = await changesOf(access, kind, {}, input);
+  if (!changes?.title || (kind === 'entry' && !changes.day)) return BAD;
+  const week = kind === 'entry' ? mondayOf(changes.day as string) : null;
+
+  const known = must(
+    await db.from('records').select('id, week, person_id, position, title:draft->>title').eq('project_id', access.project_id).eq('kind', kind)
+      .is('deleted_at', null).order('position', { ascending: false }).limit(1000),
+  );
+  // An agent whose connection broke sends the same again
+  const same = known.find((one) => one.title === changes.title && one.week === week && one.person_id === access.person!.id);
+  if (same) throw new Problem(`Такая запись уже есть, её id ${same.id}. Чтобы изменить её, передай этот id в record`);
+  const created = must(
+    await db.from('records').insert({
+      project_id: access.project_id, person_id: access.person.id, kind, week,
+      slug: `${kind}-${crypto.randomUUID()}`, position: (known[0]?.position ?? -1) + 1,
+      draft: { ...BLANK[kind], ...changes }, edited_at: new Date().toISOString(), ...authorOf(access),
+    }).select('id').single(),
+  );
+  return { status: 201, body: { id: created.id } };
+}
 
 async function save(access: Access, input: Input): Promise<Result> {
   const row = await findOwn(access, input.record);
   if (isRefusal(row)) return row;
-  const changes: Record<string, unknown> = {};
-  const fields = Object(input.fields) as Input;
-  for (const [name, limit] of Object.entries(EDITABLE[row.kind])) {
-    if (!(name in fields)) continue;
-    const value = fields[name] === '' ? '' : cleanText(fields[name], limit);
-    if (value === null || (name === 'title' && !value)) return BAD;
-    changes[name] = value;
-  }
-  if ('hours' in fields && row.kind === 'entry') {
-    const { hours } = fields;
-    if (typeof hours !== 'number' || !(hours >= 0 && hours <= 100)) return BAD;
-    changes.hours = Math.round(hours * 100) / 100;
-  }
-  if ('status' in fields && row.kind === 'task') {
-    if (!TASK_STATUSES.includes(fields.status as string)) return BAD;
-    changes.status = fields.status;
-  }
-  if (!Object.keys(changes).length) return BAD;
-  await change(access, row.id, { draft: { ...row.draft, ...changes }, edited_at: new Date().toISOString() });
+  const changes = await changesOf(access, row.kind, row.draft, input);
+  if (!changes) return BAD;
+  const week = row.kind === 'entry' && changes.day ? mondayOf(changes.day as string) : row.week;
+  // The week is not part of the draft: the work would move on the client's page before it is shown
+  const isMoved = week !== row.week;
+  const saved = await change(
+    access, row.id,
+    { draft: { ...row.draft, ...changes }, ...(isMoved && { week }), edited_at: new Date().toISOString() },
+    { hidden: isMoved },
+  );
+  if (!saved) throw new Problem('Клиент видит эту работу, перенести её в другую неделю нельзя. Сначала скрой её');
   return open(access);
+}
+
+/** One-time addresses to upload files to */
+async function uploads(access: Access, input: Input): Promise<Result> {
+  return { status: 200, body: { files: await uploadsFor(access.project_id, input.files) } };
 }
 
 async function publish(access: Access, input: Input): Promise<Result> {
@@ -554,6 +610,9 @@ async function publish(access: Access, input: Input): Promise<Result> {
   const rows = (await findRecords(access)).filter((row) => wanted.has(row.id));
   if (rows.length !== wanted.size) return NOT_FOUND;
   if (!rows.every((row) => mayChange(access, row))) return FORBIDDEN;
+  // By hand it is a choice, an agent may have forgotten to ask
+  const untimed = access.via ? rows.filter((row) => row.kind === 'entry' && row.draft.hours === undefined) : [];
+  if (untimed.length) throw new Problem(`Не записано время. Спроси у человека, сколько записать: ${untimed.map((row) => `«${row.draft.title}»`).join(', ')}`);
   must(
     await db.rpc('publish_records', {
       project: access.project_id, ids: [...wanted], person: access.person?.id ?? null, via: access.via,
@@ -690,12 +749,18 @@ async function clientLinks(access: Access, input: Input): Promise<Result> {
 }
 
 const TEAM_ACTIONS: Record<string, (access: Access, input: Input) => Promise<Result>> = {
-  save, publish, hide, remove, history, restore, done: closeComment, pay: setPayment, links: clientLinks,
+  create, save, uploads, publish, hide, remove, history, restore, done: closeComment, pay: setPayment, links: clientLinks,
 };
 
 export async function handle(access: Access, input: Input): Promise<Result> {
   if (typeof input.action === 'string' && Object.hasOwn(TEAM_ACTIONS, input.action)) {
-    return access.manage ? TEAM_ACTIONS[input.action]!(access, input) : NOT_FOUND;
+    if (!access.manage) return NOT_FOUND;
+    try {
+      return await TEAM_ACTIONS[input.action]!(access, input);
+    } catch (error) {
+      if (error instanceof Problem) return { status: 400, body: { problem: error.message } };
+      throw error;
+    }
   }
   switch (input.action) {
     case 'open':

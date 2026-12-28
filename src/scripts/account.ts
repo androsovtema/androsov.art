@@ -24,10 +24,10 @@ export async function token() {
 }
 
 /** Leaves the page for Google and comes back to it */
-export async function signIn() {
+export async function signIn(page = '/project/') {
   const { error } = await auth.signInWithOAuth({
     provider: 'google',
-    options: { redirectTo: `${location.origin}/project/`, queryParams: { prompt: 'select_account' } },
+    options: { redirectTo: location.origin + page, queryParams: { prompt: 'select_account' } },
   });
   if (error) throw error;
 }
@@ -36,6 +36,24 @@ export async function signIn() {
 export async function signOut() {
   await auth.signOut({ scope: 'local' });
 }
+
+// ---------- agents ----------
+
+/** Takes the answer out of what the library returns; an error keeps its status */
+async function given<T>(answer: Promise<{ data: T | null; error: Error | null }>) {
+  const { data, error } = await answer;
+  if (error) throw error;
+  return data!;
+}
+
+/** Who asks to be let in, or where to go when this person has let it in before */
+export const requestOf = (id: string) => given(auth.oauth.getAuthorizationDetails(id));
+/** Answers the agent and gives the address where it waits for the answer */
+export const decide = (id: string, isAllowed: boolean) =>
+  given(auth.oauth[isAllowed ? 'approveAuthorization' : 'denyAuthorization'](id, { skipBrowserRedirect: true }));
+export const agents = () => given(auth.oauth.listGrants());
+/** The agent loses access at once */
+export const disconnect = (id: string) => given(auth.oauth.revokeGrant({ clientId: id }));
 
 /** Read once, at the start: Supabase Auth sends back everybody who has not been invited */
 const answer = new URLSearchParams(location.search);

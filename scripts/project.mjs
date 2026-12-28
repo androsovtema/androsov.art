@@ -21,6 +21,7 @@ const HELP = `
   comments <проект> [--all]           комментарии: открытые или все
   done <id комментария> [--undo]      отметить сделанным или вернуть
   pay <проект> <неделя> <статус>      not_ready, ready; --undo снимает отметку «Оплачено»
+  rules <файл> [проект]               правила для агентов: общие или одного проекта
   people                              кто может войти через Google
   invite <человек> <почта>            впустить: войти сможет только эта почта Google
   uninvite <человек>                  закрыть вход: человек и его агенты теряют доступ сразу
@@ -502,6 +503,21 @@ const commands = {
       check(changed.length, 'Статус только что изменился, проверь и повтори');
     }
     console.log(`Неделя с ${mondayOf(day)}: ${status === 'ready' ? 'готово к оплате' : 'не готово к оплате'}`);
+  },
+
+  async rules(file, slug) {
+    check(file, 'Укажи файл с правилами');
+    const { rules, questions = [] } = JSON.parse(await readFile(file, 'utf8'));
+    const words = [rules].flat().join('\n').trim();
+    check(words, 'В файле нет правил');
+    for (const { pattern, about } of questions) {
+      check(about, `У «${pattern}» нет объяснения для человека`);
+      // A mistake here would stop every agent
+      check(!new RegExp(pattern, 'iu').test(''), `«${pattern}» находится в любом тексте`);
+    }
+    const project_id = slug ? (await findProject(slug)).id : null;
+    await upsert('agent_rules', 'project_id', { project_id, rules: words, questions, updated_at: new Date().toISOString() });
+    console.log(`Правила ${slug ? `проекта ${slug}` : 'для всех проектов'} записаны, вопросов: ${questions.length}`);
   },
 
   async people() {

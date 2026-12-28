@@ -1,0 +1,56 @@
+---
+import ProjectLayout from '../../../layouts/ProjectLayout.astro';
+---
+
+<ProjectLayout title="Подключение агента" lang="ru">
+  <main id="agent" class="entrance" aria-live="polite">
+    <section data-screen="wait"><p class="quiet">Загружаю…</p></section>
+    <section data-screen="sign-in" hidden>
+      <h1>Подключение агента</h1>
+      <p>Сначала войдите, чтобы агент знал, от чьего имени работать</p>
+      <button type="button" class="button strong" data-do="sign-in">Войти через Google</button>
+    </section>
+    <section data-screen="ask" hidden>
+      <h1>Подключить агента?</h1>
+      <p><b data-text="name"></b> будет работать в ваших проектах от имени: <b data-text="me"></b></p>
+      <ul>
+        <li>читает проекты вместе с часами и суммами</li>
+        <li>записывает работы, задачи и материалы черновиками</li>
+        <li>показывает их клиенту и отвечает ему, когда вы это подтвердите</li>
+      </ul>
+      <p>Удалять записи, отмечать оплату, приглашать людей и создавать ссылки агент не может</p>
+      <p class="quiet">Доступ получит <span data-text="place"></span>. Разрешайте, только если сами сейчас подключаете агента. Отключить его можно в любой момент на странице проекта, кнопка «Мои агенты»</p>
+      <div class="choice">
+        <button type="button" class="button strong" data-do="allow">Разрешить</button>
+        <button type="button" class="button" data-do="deny">Не разрешать</button>
+      </div>
+      <button type="button" class="link" data-do="other">Войти с другой почтой</button>
+    </section>
+    <section data-screen="stranger" hidden>
+      <h1>Нет доступа</h1>
+      <p>Эту почту сюда не приглашали. Если у вас несколько аккаунтов Google, попробуйте другой</p>
+      <button type="button" class="button strong" data-do="other">Войти с другой почтой</button>
+    </section>
+    <section data-screen="unknown" hidden>
+      <h1>Незнакомое приложение</h1>
+      <p>Доступ просит <span data-text="place"></span>. Подключить можно только Claude, ChatGPT и приложения на этом компьютере</p>
+    </section>
+    <section data-screen="done" hidden>
+      <h1>Готово</h1>
+      <p>Вернитесь в приложение, эту страницу можно закрыть</p>
+    </section>
+    <section data-screen="old" hidden>
+      <h1>Запрос устарел</h1>
+      <p>Начните подключение в приложении ещё раз</p>
+    </section>
+    <section data-screen="broken" hidden>
+      <h1>Не получилось</h1>
+      <p>Проверьте интернет и обновите страницу</p>
+    </section>
+    <noscript><p>Чтобы открыть страницу, включите JavaScript</p></noscript>
+  </main>
+</ProjectLayout>
+
+<script>
+  import '../../../scripts/agent';
+</script>

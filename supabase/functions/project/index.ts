@@ -1,5 +1,6 @@
 // The door of the page. A client sends the key from the link, a person of the team sends the sign-in.
-import { accessByKey, accessOf, accountOf, db, handle, type Input, NOT_FOUND, projectsOf, type Result } from '../_shared/project.ts';
+import { db } from '../_shared/db.ts';
+import { accessByKey, accessOf, accountOf, handle, type Input, NOT_FOUND, projectsOf, type Result } from '../_shared/project.ts';
 
 const MAX_REQUEST = 16_000;
 /** Nobody has signed in, or the sign-in is over */
