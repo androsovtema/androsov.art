@@ -2,7 +2,7 @@
 // so the rules are the same for all of them. Clients get published content, never drafts.
 // The team sees drafts and publishes, but never accepts or pays for the client.
 import { db } from './db.ts';
-import { changeItems, coverOf, type Item, Problem, uploadsFor } from './items.ts';
+import { arrangeItems, changeItems, coverOf, type Item, Problem, uploadsFor } from './items.ts';
 
 const FILE_SECONDS = 60 * 60;
 const COMMENTS_PER_MINUTE = 10;
@@ -102,12 +102,12 @@ async function hashOf(key: string) {
 
 const MEMBER = 'role, people!inner(id, name)';
 type MemberRow = { role: Person['role']; people: { id: string; name: string } };
-const personOf = ({ role, people }: MemberRow): Person => ({ ...people, role });
+const memberOf = ({ role, people }: MemberRow): Person => ({ ...people, role });
 
 /** In the order of project.json */
 async function findTeam(project_id: string) {
   const rows = must(await db.from('members').select(MEMBER).eq('project_id', project_id).order('position'));
-  return (rows as unknown as MemberRow[]).map(personOf);
+  return (rows as unknown as MemberRow[]).map(memberOf);
 }
 
 /** A wrong, missing, expired or disabled key opens nothing, and the answer does not say which it was */
@@ -223,6 +223,12 @@ async function signFiles(access: Access, rows: Row[]) {
 
 const round = (hours: number) => Math.round(hours * 100) / 100;
 
+/** What an hour of this person cost on that day */
+const rateOn = (rates: Rate[], person_id: string, day: string) =>
+  rates
+    .filter((one) => one.person_id === person_id && one.from_day <= day)
+    .reduce<Rate | null>((latest, one) => (latest && latest.from_day > one.from_day ? latest : one), null);
+
 /** Money for a week, or null while some rate is not set */
 function weekAmount(access: Access, rows: Row[], rates: Rate[]) {
   let cents = 0;
@@ -230,9 +236,7 @@ function weekAmount(access: Access, rows: Row[], rates: Rate[]) {
     const { hours = 0, day } = contentOf(access, row);
     if (!hours) continue;
     // Work without an exact day counts by the first day of its week
-    const rate = rates
-      .filter((one) => one.person_id === row.person_id && one.from_day <= (day ?? row.week!))
-      .reduce<Rate | null>((latest, one) => (latest && latest.from_day > one.from_day ? latest : one), null);
+    const rate = rateOn(rates, row.person_id, day ?? row.week!);
     if (!rate) return null;
     cents += Math.round(hours * Number(rate.amount) * 100);
   }
@@ -258,6 +262,9 @@ function statusOf(week: string, payment: Payment | undefined, unfinished: Set<st
   return isOver && !unfinished.has(week) && amount ? 'ready' : 'not_ready';
 }
 
+/** The client pays for the whole week: while some work of it is not shown, there is nothing to pay yet */
+const isHeldBack = (access: Access, week: string, unfinished: Set<string>) => !seesDrafts(access) && unfinished.has(week);
+
 const COMMENT_FIELDS = 'id, record_id, item, x, y, author, body, created_at, done_at';
 const COMMENT_ROW = `${COMMENT_FIELDS}, person_id, project_links(manage)`;
 // deno-lint-ignore no-explicit-any
@@ -276,8 +283,8 @@ function forReader(access: Access, row: Row, weekHours: number) {
   return {
     ...rest,
     share: weekHours ? Math.round((hours / weekHours) * 1000) / 1000 : 0,
-    // An agent has to tell «no time was spent» from «nobody has written it yet»
-    ...(access.manage && { hours: access.via ? written : hours, note }),
+    // Left out when nobody has written it yet: that is not «no time was spent»
+    ...(access.manage && { hours: written, note }),
   };
 }
 
@@ -312,6 +319,11 @@ async function open(access: Access): Promise<Result> {
   const visible = new Set(rows.map((row) => row.id));
   const hoursIn = (some: Row[]) => some.reduce((sum, row) => sum + (contentOf(access, row).hours ?? 0), 0);
   const weekHours = new Map(weeks.map((week) => [week, hoursIn(rows.filter((row) => row.week === week))]));
+  const today = new Date().toISOString().slice(0, 10);
+  const rateFor = (id: string) => {
+    const rate = rateOn(rates, id, today);
+    return rate ? { rate: Number(rate.amount), since: rate.from_day } : { rate: null, since: null };
+  };
 
   return {
     status: 200,
@@ -321,13 +333,18 @@ async function open(access: Access): Promise<Result> {
       team: team.map(({ name }) => name),
       preview: access.preview,
       manage: access.manage,
-      ...(access.manage && { me: access.person?.name ?? null, owner: isOwner(access) }),
+      ...(access.manage && {
+        me: access.person?.name ?? null,
+        owner: isOwner(access),
+        crew: team.map(({ id, name }) => ({ id, name, ...rateFor(id) })),
+      }),
       weeks: weeks.map((week) => {
         if (!withMoney) return { from: week, payment: null };
         const payment = payments.find((one) => one.week === week);
         const own = rows.filter((row) => row.week === week);
         const earned = weekAmount(access, own, rates);
-        const status = statusOf(week, payment, unfinished, earned);
+        const known = statusOf(week, payment, unfinished, earned);
+        const status = known === 'ready' && isHeldBack(access, week, unfinished) ? 'not_ready' : known;
         const amount = status === 'paid' ? Number(payment!.amount) : earned;
         // The client meets a sum only where there is something to pay
         const showsMoney = access.manage || status === 'ready';
@@ -461,7 +478,7 @@ async function markPaid(access: Access, input: Input): Promise<Result> {
   ]);
   if (known.error) throw known.error;
   const amount = weekAmount(access, rows, rates);
-  if (!rows.length || amount === null || statusOf(input.week, known.data ?? undefined, unfinished, amount) !== 'ready') return CHANGED;
+  if (!rows.length || amount === null || isHeldBack(access, input.week, unfinished) || statusOf(input.week, known.data ?? undefined, unfinished, amount) !== 'ready') return CHANGED;
   // The client confirms the sum on the screen; if it has changed meanwhile, the page must reload
   if (input.amount !== amount) return CHANGED;
 
@@ -494,7 +511,7 @@ async function findOwn(access: Access, id: unknown): Promise<Row | Result> {
   if (!row) return NOT_FOUND;
   return mayChange(access, row) ? row : FORBIDDEN;
 }
-const isRefusal = (answer: Row | Result): answer is Result => typeof (answer as Result).status === 'number';
+const isRefusal = (answer: object): answer is Result => typeof (answer as Result).status === 'number';
 
 /**
  * Changes one record; the history gets the name of who did it. `hidden`: only if the client does not see it.
@@ -540,8 +557,9 @@ async function changesOf(access: Access, kind: Row['kind'], old: Partial<Content
   if (kind === 'entry') {
     if ('hours' in fields) {
       const { hours } = fields;
-      if (typeof hours !== 'number' || !(hours >= 0 && hours <= 100)) return null;
-      changes.hours = Math.round(hours * 100) / 100;
+      if (hours !== null && !(typeof hours === 'number' && hours >= 0 && hours <= 100)) return null;
+      // Without a value it leaves the draft: nobody has written the time yet
+      changes.hours = hours === null ? undefined : Math.round(hours * 100) / 100;
     }
     if ('day' in fields) {
       if (!isDay(fields.day)) return null;
@@ -558,11 +576,22 @@ async function changesOf(access: Access, kind: Row['kind'], old: Partial<Content
       if (answers.includes(null)) return null;
       changes.answers = answers;
     }
+  } else if (input.items !== undefined) {
+    changes.items = await arrangeItems(access.project_id, old.items ?? [], input.items);
   } else if (input.add !== undefined || input.remove !== undefined) {
     changes.items = await changeItems(access.project_id, old.items ?? [], input);
   }
-  if (kind === 'material' && input.cover !== undefined) changes.cover = await coverOf(access.project_id, input.cover);
+  if (kind === 'material' && input.cover !== undefined) {
+    changes.cover = input.cover === null ? undefined : await coverOf(access.project_id, input.cover);
+  }
   return Object.keys(changes).length ? changes : null;
+}
+
+/** Whose record it is to be: a work is money, so only an owner gives it to somebody else; a task or a material anybody may */
+async function personOf(access: Access, kind: Row['kind'], id: unknown): Promise<{ id: string; name: string } | Result> {
+  const person = (await findTeam(access.project_id)).find((one) => one.id === id);
+  if (!person) return BAD;
+  return kind !== 'entry' || isOwner(access) || person.id === access.person?.id ? person : FORBIDDEN;
 }
 
 /** A new draft of the person who is writing. Answers with its id */
@@ -571,6 +600,8 @@ async function create(access: Access, input: Input): Promise<Result> {
   const kind = input.kind as Row['kind'];
   const changes = await changesOf(access, kind, {}, input);
   if (!changes?.title || (kind === 'entry' && !changes.day)) return BAD;
+  const person = input.person === undefined ? access.person : await personOf(access, kind, input.person);
+  if (isRefusal(person)) return person;
   const week = kind === 'entry' ? mondayOf(changes.day as string) : null;
 
   const known = must(
@@ -578,11 +609,11 @@ async function create(access: Access, input: Input): Promise<Result> {
       .is('deleted_at', null).order('position', { ascending: false }).limit(1000),
   );
   // An agent whose connection broke sends the same again
-  const same = known.find((one) => one.title === changes.title && one.day === (changes.day ?? null) && one.person_id === access.person!.id);
+  const same = known.find((one) => one.title === changes.title && one.day === (changes.day ?? null) && one.person_id === person.id);
   if (same) throw new Problem(`Такая запись уже есть, её id ${same.id}. Чтобы изменить её, передай этот id в record`);
   const created = must(
     await db.from('records').insert({
-      project_id: access.project_id, person_id: access.person.id, kind, week,
+      project_id: access.project_id, person_id: person.id, kind, week,
       slug: `${kind}-${crypto.randomUUID()}`, position: (known[0]?.position ?? -1) + 1,
       draft: { ...BLANK[kind], ...changes }, edited_at: new Date().toISOString(), ...authorOf(access),
     }).select('id').single(),
@@ -597,14 +628,24 @@ async function save(access: Access, input: Input): Promise<Result> {
   if (input.kind !== undefined && input.kind !== row.kind) return NOT_FOUND;
   if (input.stamp !== undefined && input.stamp !== row.updated_at) return CHANGED;
   const changes = await changesOf(access, row.kind, row.draft, input);
-  if (!changes) return BAD;
-  const week = row.kind === 'entry' && changes.day ? mondayOf(changes.day as string) : row.week;
+  const person = input.person === undefined ? null : await personOf(access, row.kind, input.person);
+  if (person && isRefusal(person)) return person;
+  const isGiven = person !== null && person.id !== row.person_id;
+  if (!changes && !person) return BAD;
+  const week = row.kind === 'entry' && changes?.day ? mondayOf(changes.day as string) : row.week;
   // The week is not part of the draft: the work would move on the client's page before it is shown
-  if (week !== row.week && row.live) throw new Problem('Клиент видит эту работу, перенести её в другую неделю нельзя. Сначала скрой её');
+  if (week !== row.week && row.live) throw new Problem('Клиент видит эту работу, перенести её в другую неделю нельзя. Сначала её надо скрыть');
+  // Neither is the author, and with them the sum changes
+  if (isGiven && row.kind === 'entry' && row.live) throw new Problem('Клиент видит эту работу, поменять автора нельзя. Сначала её надо скрыть');
   const saved = await change(
-    access, row.id, { draft: { ...row.draft, ...changes }, week, edited_at: new Date().toISOString() }, { stamp: row.updated_at },
+    access, row.id,
+    { draft: { ...row.draft, ...changes }, week, ...(isGiven && { person_id: person.id }), edited_at: new Date().toISOString() },
+    { stamp: row.updated_at },
   );
-  return saved ? open(access) : CHANGED;
+  if (!saved) return CHANGED;
+  // The database writes the history from the text only
+  if (isGiven) await log(access, 'save', { record_id: row.id, detail: `${row.kind === 'task' ? 'делает' : 'автор'} ${person.name}` });
+  return open(access);
 }
 
 /** One-time addresses to upload files to */

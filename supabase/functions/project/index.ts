@@ -2,7 +2,8 @@
 import { db } from '../_shared/db.ts';
 import { accessByKey, accessOf, accountOf, handle, type Input, NOT_FOUND, projectsOf, type Result } from '../_shared/project.ts';
 
-const MAX_REQUEST = 16_000;
+/** Enough for a long text with 60 pictures and their captions */
+const MAX_REQUEST = 64_000;
 /** Nobody has signed in, or the sign-in is over */
 const SIGN_IN: Result = { status: 401, body: {} };
 const NOT_INVITED: Result = { status: 403, body: {} };

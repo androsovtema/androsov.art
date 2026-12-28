@@ -1,135 +1,17 @@
 // Project page. A client opens it by a link with a key, the team signs in with Google.
 // The key lives after # in the address, so it never reaches the hosting logs; the same goes for the project's name.
+import type { Desk } from './editor';
+import {
+  type AnyRecord, captionOf, type Child, type Comment, dateOnlyFormat, dayFormat, type Decision, el, type EntryRecord, formatBytes, formatHours,
+  formatMoney, formatWeek, icon, type ImageItem, type Item, listFormat, type MaterialRecord, momentFormat, type Payment, type Picture, plural,
+  present, type Project, Refusal, SERIES, type Size, type Task, type TaskRecord, textButton, Unsent, type Week,
+} from './kit';
+
 // The function is pinned next to its database: it makes several queries per request.
 const API = `${import.meta.env.PUBLIC_SUPABASE_URL ?? 'https://zytkbostxlepwrhpmgpo.supabase.co'}/functions/v1/project?forceFunctionRegion=eu-west-2`;
 /** File addresses live for an hour, renew them a little earlier */
 const FRESH_MS = 50 * 60 * 1000;
 
-type Size = [number, number];
-interface Picture {
-  file: string;
-  thumb: string;
-  /** full-size file, when the page shows a lighter copy */
-  original?: string;
-  size: Size;
-  name: string;
-}
-interface ImageItem {
-  type: 'image';
-  id: string;
-  caption: string;
-  picture: Picture;
-  before?: Picture;
-}
-interface FileItem {
-  type: 'file';
-  file: string;
-  name: string;
-  bytes: number;
-}
-type Item = ImageItem | FileItem | { type: 'link'; url: string; title: string };
-interface Entry {
-  day: string | null;
-  area: string;
-  title: string;
-  text: string;
-  /** the part of its week this work took, 0 to 1 */
-  share: number;
-  /** the time itself is given to the team only */
-  hours?: number;
-  note?: string;
-  items: Item[];
-}
-interface Material {
-  title: string;
-  note: string;
-  cover?: { file: string; size: Size };
-  items: Item[];
-}
-interface Task {
-  title: string;
-  text: string;
-  area: string;
-  status: 'doing' | 'next' | 'waiting' | 'paused' | 'done';
-  due: string;
-  need: string;
-  source?: string;
-  /** ready answers, sent with one press */
-  answers?: string[];
-}
-type State = 'accepted' | 'changes' | null;
-interface Decision {
-  state: State;
-  state_by: string | null;
-  state_at: string | null;
-}
-interface Base<Kind, Content> extends Decision {
-  id: string;
-  kind: Kind;
-  week: string | null;
-  person: string;
-  content: Content;
-  /** when the text on the screen was published; only this version can be accepted */
-  version: string | null;
-  /** previews and the team only: what the client does not see yet */
-  draft?: 'new' | 'changed' | null;
-  /** the team only: whether this person may change it */
-  mine?: boolean;
-  /** the team only: the version on the screen, an agent may have changed it meanwhile */
-  stamp?: string;
-}
-type EntryRecord = Base<'entry', Entry> & { week: string };
-type MaterialRecord = Base<'material', Material>;
-type TaskRecord = Base<'task', Task>;
-type AnyRecord = EntryRecord | MaterialRecord | TaskRecord;
-interface Comment {
-  id: string;
-  record_id: string;
-  item: string | null;
-  x: number | null;
-  y: number | null;
-  author: string;
-  body: string;
-  created_at: string;
-  done_at: string | null;
-  /** written by the team, not by the client */
-  team: boolean;
-}
-/** What one person of the team did in a week; no sum when the time was changed after the payment */
-interface Part {
-  name: string;
-  hours: number;
-  amount: number | null;
-}
-interface Payment {
-  status: 'not_ready' | 'ready' | 'paid';
-  /** the client gets the sum only while there is something to pay */
-  amount: number | null;
-  hours: number | null;
-  /** the team only */
-  parts?: Part[];
-  paid_by: string | null;
-  paid_at: string | null;
-}
-interface Week {
-  from: string;
-  payment: Payment | null;
-}
-interface Project {
-  project: string;
-  client: string;
-  team: string[];
-  preview: boolean;
-  /** opened by the team */
-  manage: boolean;
-  /** the team only: who has opened it, and whether they answer for payments and links */
-  me?: string;
-  owner?: boolean;
-  weeks: Week[];
-  records: AnyRecord[];
-  comments: Comment[];
-  files: Record<string, string>;
-}
 interface Shot {
   record: EntryRecord | MaterialRecord;
   item: ImageItem;
@@ -151,7 +33,8 @@ function readPlace() {
     return place;
   }
 }
-const place = readPlace();
+/** The team's address also says which screen is open: intense/now */
+const [place = '', view = ''] = readPlace().split('/');
 /** A key is longer than any name of a project, also when it was copied without its end */
 const key = place.length > 40 ? place : null;
 /** Opened without a key: the sign-in, the person's projects and which of them is on the screen */
@@ -162,61 +45,6 @@ let data: Project;
 
 // ---------- small helpers ----------
 
-type Child = Node | string | false | null | undefined;
-const present = (...children: Child[]) => children.filter((child): child is Node | string => Boolean(child));
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<Omit<HTMLElementTagNameMap[K], 'style'>> & {
-    style?: string;
-    [attribute: `aria-${string}`]: string;
-    [attribute: `data-${string}`]: string;
-  } = {},
-  ...children: Child[]
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(props)) {
-    if (/^(style$|aria-|data-)/.test(name)) node.setAttribute(name, String(value));
-    else Reflect.set(node, name, value);
-  }
-  node.append(...present(...children));
-  return node;
-}
-
-const textButton = (label: string, onclick: () => void) =>
-  el('button', { type: 'button', className: 'link', onclick }, label);
-
-const ICONS = {
-  back: 'M15 5l-7 7 7 7',
-  forward: 'M9 5l7 7-7 7',
-  chevron: 'M5 9l7 7 7-7',
-  down: 'M12 4v15M6 13l6 6 6-6',
-  close: 'M6 6l12 12M18 6L6 18',
-  check: 'M5 12.5l4.5 4.5L19 7.5',
-  outside: 'M8 16L17 7M9 7h8v8',
-  comment: 'M4 5h16v11H11l-5 4v-4H4z',
-  tap: 'M9 11V4.5a1.5 1.5 0 0 1 3 0V10l5.5 1.2a2 2 0 0 1 1.5 2.3l-.9 4.8a2 2 0 0 1-2 1.7h-4a3 3 0 0 1-2.4-1.2L5.5 14a1.5 1.5 0 0 1 2.3-1.9L9 13',
-};
-function icon(name: keyof typeof ICONS) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', `icon icon-${name}`);
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', ICONS[name]);
-  svg.append(path);
-  return svg;
-}
-
-class Refusal extends Error {
-  constructor(readonly status: number) {
-    super(`status ${status}`);
-  }
-}
-
-/** Something is written in another field and would be lost */
-class Unsent extends Error {}
-
 const CLIENT_ACTIONS = ['comment', 'accept', 'paid'];
 
 async function ask<T>(action: string, input: object = {}): Promise<T> {
@@ -226,7 +54,7 @@ async function ask<T>(action: string, input: object = {}): Promise<T> {
   if (account && !token) throw new Refusal(401);
   // A plain string goes as text/plain, so the browser does not send a permission request first
   const response = await fetch(API, { method: 'POST', body: JSON.stringify({ action, ...(token ? { token, project } : { key }), ...input }) });
-  if (!response.ok) throw new Refusal(response.status);
+  if (!response.ok) throw new Refusal(response.status, (await response.json().catch(() => null))?.problem);
   return response.json();
 }
 
@@ -234,6 +62,7 @@ function explain(error: unknown, special: Record<number, string> = {}) {
   if (error instanceof Unsent) return 'Сначала отправьте или отмените то, что написано в другом поле';
   const status = error instanceof Refusal ? error.status : 0;
   if (special[status]) return special[status];
+  if (error instanceof Refusal && error.problem) return error.problem;
   if (status === 401) return 'Вход закончился. Обновите страницу и войдите снова';
   if (status === 403 && data.manage) return 'Это может только автор работы или владелец проекта';
   if (status === 403) return 'Это просмотр. Ответы и отметки работают по ссылке клиента';
@@ -241,41 +70,12 @@ function explain(error: unknown, special: Record<number, string> = {}) {
   return 'Не отправилось. Проверьте интернет и попробуйте ещё раз';
 }
 
-const dateFormat = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('ru', options);
-const weekFormat = dateFormat({ day: 'numeric', month: 'long', timeZone: 'UTC' });
-const dayFormat = dateFormat({ day: 'numeric', month: 'long', timeZone: 'UTC' });
-const weekdayFormat = dateFormat({ weekday: 'long', timeZone: 'UTC' });
-const momentFormat = dateFormat({ day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-const dateOnlyFormat = dateFormat({ day: 'numeric', month: 'long' });
-const numberFormat = new Intl.NumberFormat('ru', { maximumFractionDigits: 2 });
-
-function formatWeek(from: string) {
-  const first = new Date(from);
-  const last = new Date(first.getTime() + 6 * 24 * 60 * 60 * 1000);
-  return weekFormat.formatRange(first, last);
-}
-const formatHours = (hours: number) => `${numberFormat.format(Math.round(hours * 100) / 100)}\u00a0ч`;
-const formatMoney = (amount: number) =>
-  `${new Intl.NumberFormat('ru', { minimumFractionDigits: amount % 1 ? 2 : 0 }).format(amount)}\u00a0$`;
-const formatBytes = (bytes: number) =>
-  bytes < 1_048_576 ? `${Math.max(1, Math.round(bytes / 1024))}\u00a0КБ` : `${numberFormat.format(Math.round(bytes / 104_857.6) / 10)}\u00a0МБ`;
-
-const pluralRules = new Intl.PluralRules('ru');
-const plural = (count: number, one: string, few: string, many: string) =>
-  `${count}\u00a0${{ one, few }[pluralRules.select(count) as 'one' | 'few'] ?? many}`;
-
-/** A caption like 2.3 means post 2, frame 3 */
-const SERIES = /^(\d+)\.(\d+)$/;
-const captionOf = ({ caption }: ImageItem) => caption.replace(SERIES, 'Пост $1, кадр $2');
-
 const isEntry = (record: Project['records'][number]): record is EntryRecord => record.kind === 'entry';
 const entriesOf = (week: string) => data.records.filter(isEntry).filter((record) => record.week === week);
 const openComments = (record?: string) =>
   data.comments.filter((comment) => !comment.done_at && (!record || comment.record_id === record));
 const signOf = (person: string | null, at: string | null) =>
   [person, at && dateOnlyFormat.format(new Date(at))].filter(Boolean).join(', ');
-const listFormat = new Intl.ListFormat('ru', { type: 'conjunction' });
-
 // The name is kept only in this browser, so it is typed once
 const rememberedName = () => {
   try {
@@ -820,18 +620,16 @@ function talkView(record: EntryRecord | MaterialRecord, isSettled = false) {
 }
 
 function entryView(record: EntryRecord, shots: Shot[], isPaid: boolean) {
-  const { day, title, text, hours, note, items } = record.content;
+  const { day, title, text, items } = record.content;
   return el(
     'article',
     { className: 'work', id: `record-${record.id}` },
     el('h5', {}, title, draftTag(record)),
-    hours !== undefined && el('p', { className: 'hours' }, hours > 0 ? formatHours(hours) : note),
     text && el('p', { className: 'text' }, text),
     el('p', { className: 'quiet' }, [record.person, day ? dayFormat.format(new Date(day)) : 'за неделю'].join(', ')),
     ...itemRows(record.week, items),
     galleryView(record, shots),
     talkView(record, isPaid),
-    data.manage && controlsView(record),
   );
 }
 
@@ -839,7 +637,7 @@ function entryView(record: EntryRecord, shots: Shot[], isPaid: boolean) {
 
 /** Some text is typed and not sent; redrawing the page would lose it */
 const hasUnsent = (except?: HTMLElement) =>
-  [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('textarea, .controls input')].some((field) =>
+  [...document.querySelectorAll('textarea')].some((field) =>
     field.value.trim() !== field.defaultValue.trim() && field.checkVisibility() && !except?.contains(field));
 
 /** The answer to a change is the whole fresh page, so the screen always shows what is stored */
@@ -849,138 +647,434 @@ async function manage(action: string, input: object, own?: HTMLElement) {
   draw();
 }
 
-/** The function takes a limited number of records at a time */
+/** The function takes a limited request, so a long list goes in parts */
+const RECORDS_AT_ONCE = 100;
+/** False when the person has thought better of it */
 async function publish(records: AnyRecord[], own?: HTMLElement) {
   // The sum of a paid week stays as it was paid
   const paid = data.weeks.filter(({ from, payment }) =>
     payment?.status === 'paid' && records.some(({ week }) => week === from) && entriesOf(from).some(({ draft }) => draft !== 'new'));
   const names = listFormat.format(paid.map(({ from }) => formatWeek(from)));
-  if (paid.length && !confirm(`Уже оплачено: ${names}. Если в этих работах менялись часы, сумма не пересчитается. Показать клиенту?`)) return;
-  for (let from = 0; from < records.length; from += 300) {
-    const part = records.slice(from, from + 300);
+  if (paid.length && !confirm(`Уже оплачено: ${names}. Если в этих работах менялись часы, сумма не пересчитается. Показать клиенту?`)) return false;
+  for (let from = 0; from < records.length; from += RECORDS_AT_ONCE) {
+    const part = records.slice(from, from + RECORDS_AT_ONCE);
     await manage('publish', { records: part.map(({ id }) => id), stamps: part.map(({ stamp }) => stamp) }, own);
   }
-}
-
-const STATUSES = { doing: 'В работе', next: 'Дальше', waiting: 'Ждём клиента', paused: 'На паузе', done: 'Закрыта' };
-
-function editForm(record: AnyRecord, onCancel: () => void) {
-  const line = (name: string, label: string, value: string, limit: number, rows = 1) =>
-    el('label', {}, label, rows > 1
-      ? el('textarea', { name, rows, maxLength: limit, defaultValue: value })
-      : el('input', { name, maxLength: limit, defaultValue: value }));
-  const { kind, content } = record;
-  const status = el('select', { name: 'status' }, ...Object.entries(STATUSES).map(([value, label]) =>
-    el('option', { value, selected: kind === 'task' && content.status === value }, label)));
-  const fields = {
-    entry: () => {
-      const { title, text, area, hours = 0 } = content as Entry;
-      return [
-        line('title', 'Название', title, 200),
-        line('text', 'Что сделано', text, 3000, 4),
-        line('area', 'Направление', area, 60),
-        el('label', {}, 'Часы', el('input', { name: 'hours', inputMode: 'decimal', defaultValue: numberFormat.format(hours) })),
-      ];
-    },
-    material: () => {
-      const { title, note } = content as Material;
-      return [line('title', 'Название', title, 100), line('note', 'Подпись', note, 200)];
-    },
-    task: () => {
-      const { title, text, need, due } = content as Task;
-      return [
-        line('title', 'Название', title, 200),
-        line('text', 'Подробности', text, 1000, 4),
-        el('label', {}, 'Статус', status),
-        line('need', `Что нужно от ${data.client}`, need, 300),
-        line('due', 'Срок', due, 100),
-      ];
-    },
-  }[kind]();
-
-  const problem = el('p', { className: 'problem', role: 'alert' });
-  const send = el('button', { type: 'submit', className: 'button strong' }, 'Сохранить');
-  const form = el(
-    'form',
-    { className: 'form', noValidate: true },
-    ...fields,
-    el('div', { className: 'actions' }, send, el('button', { type: 'button', className: 'button plain', onclick: onCancel }, 'Отменить')),
-    problem,
-  );
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (send.disabled) return;
-    const { hours, ...rest } = Object.fromEntries(new FormData(form)) as Record<string, string>;
-    const time = hours === undefined ? undefined : Number(hours.trim().replace(',', '.') || 0);
-    send.disabled = true;
-    problem.textContent = '';
-    try {
-      await manage('save', { record: record.id, stamp: record.stamp, fields: { ...rest, ...(time !== undefined && { hours: time }) } }, form);
-    } catch (error) {
-      problem.textContent = explain(error, {
-        400: 'Проверьте: название не пустое, часы числом от 0 до 100',
-        409: 'Пока вы писали, запись изменили. Скопируйте свой текст и обновите страницу',
-      });
-      send.disabled = false;
-    }
-  });
-  return form;
+  return true;
 }
 
 /** A closed task is of no use to the client, who has never seen it */
 const isClosed = (record: AnyRecord) => record.kind === 'task' && record.content.status === 'done';
+/** What this person may show: new records and new versions */
+const waitingIn = (records: AnyRecord[]) => records.filter((record) => record.draft && record.mine && !(record.draft === 'new' && isClosed(record)));
 
-/** Whether the client sees this record, and the buttons to change it */
-function controlsView(record: AnyRecord) {
-  const node = el('div', { className: 'controls' });
-  const draw = () => {
-    const { draft } = record;
-    const isSeen = draft !== 'new';
-    const canShow = draft && (isSeen || !isClosed(record));
-    const remove = async () => {
-      if (confirm(`Удалить «${record.content.title}»? Вернуть можно в истории 30 дней`)) await manage('remove', { record: record.id });
-    };
-    node.replaceChildren(
-      el('span', { className: isSeen ? 'seen' : 'unseen' }, { new: 'Клиент не видит', changed: 'Клиент видит прежний вариант', seen: 'Клиент видит' }[draft ?? 'seen']),
-      ...present(...(!record.mine ? [] : [
-        canShow && actionButton(draft === 'new' ? 'Показать' : 'Показать новый', () => publish([record]), 'link'),
-        isSeen && actionButton('Скрыть', () => manage('hide', { record: record.id }), 'link'),
-        el('button', { type: 'button', className: 'link', onclick: edit }, 'Изменить'),
-        !isSeen && actionButton('Удалить', remove, 'link'),
-      ])),
-    );
-  };
-  const edit = () => {
-    const form = editForm(record, draw);
-    node.replaceChildren(form);
-    form.querySelector('input')?.focus();
-  };
-  draw();
-  return node;
+/** One line at the bottom of the screen: what has just been done, sometimes with a way back */
+const toast = el('div', { id: 'toast', role: 'status' });
+document.body.append(toast);
+let fading: ReturnType<typeof setTimeout>;
+function say(words: string, back?: () => Promise<void>) {
+  toast.replaceChildren(...present(
+    el('span', {}, words),
+    back && el('button', { type: 'button', onclick: () => {
+      toast.replaceChildren();
+      void attempt(back);
+    } }, 'Вернуть'),
+  ));
+  clearTimeout(fading);
+  fading = setTimeout(() => toast.replaceChildren(), back ? 10_000 : 5_000);
+}
+async function attempt(run: () => void | Promise<void>) {
+  try {
+    await run();
+  } catch (error) {
+    say(explain(error, { 409: 'Уже изменилось. Обновите страницу' }));
+  }
 }
 
-/** The team's block under a week: show it to the client, say it can be paid */
-function weekControls(week: Week, records: EntryRecord[]) {
-  const { payment } = week;
-  const waiting = records.filter((record) => record.draft && record.mine);
-  const sumOf = (amount: number | null, hours: number | null) =>
-    [amount !== null && formatMoney(amount), hours !== null && formatHours(hours)].filter(Boolean).join(', ');
-  const setPayment = (status: 'ready' | 'not_ready') => () => manage('pay', { week: week.from, status, shown: payment?.status });
-  const takeBack = async () => {
-    if (confirm('Снять отметку «Оплачено»? Клиент снова увидит неделю к оплате')) await setPayment('ready')();
-  };
+interface Action {
+  sign: Parameters<typeof icon>[0];
+  label: string;
+  run: () => void | Promise<void>;
+}
+/** A button with a short list under it. The browser itself closes the list on Esc and on a press outside */
+function menuButton(className: string, label: string, face: Child[], actions: () => Action[]) {
+  const list = el('div', { className: 'pop', popover: 'auto' });
+  const button = el('button', { type: 'button', className, 'aria-label': label }, ...face);
+  button.popoverTargetElement = list;
+  const hide = () => list.hidePopover();
+  list.addEventListener('beforetoggle', (event) => {
+    if (event.newState !== 'open') return removeEventListener('scroll', hide);
+    const own = actions();
+    list.replaceChildren(...own.map(({ sign, label, run }) =>
+      el('button', { type: 'button', onclick: () => {
+        hide();
+        void attempt(run);
+      } }, icon(sign), label)));
+    const { left, right, top, bottom, width } = button.getBoundingClientRect();
+    const room = document.documentElement.clientWidth;
+    const isUp = bottom + own.length * 44 + 24 > innerHeight && top > innerHeight / 2;
+    list.setAttribute('style', [
+      left + width / 2 > room / 2 ? `right:${room - right}px` : `left:${left}px`,
+      isUp ? `bottom:${innerHeight - top + 6}px` : `top:${bottom + 6}px`,
+      `min-width:${Math.max(width, 240)}px`,
+    ].join(';'));
+    addEventListener('scroll', hide, { once: true, passive: true });
+  });
+  return el('span', { className: 'menu-of' }, button, list);
+}
+
+// ---------- by hand: add, change, show, take away ----------
+
+let editor: typeof import('./editor');
+const desk: Desk = {
+  data: () => data,
+  ask,
+  publish,
+  say,
+  explain,
+  image,
+  areas: () => areas,
+  areaClass: (area) => areaClass(area),
+  renew(fresh, id, isNew) {
+    data = fresh;
+    const record = data.records.find((one) => one.id === id)!;
+    if (isNew) goTo(record);
+    else {
+      draw();
+      document.querySelector<HTMLElement>(`#record-${id} .tools button`)?.focus({ preventScroll: true });
+    }
+    say(isNew ? 'Сохранено. Клиент пока не видит' : record.draft === 'changed' ? 'Сохранено. Клиент видит прежний вариант' : 'Сохранено');
+  },
+};
+const openEditor = (kind: AnyRecord['kind'], options: Parameters<typeof editor.openEditor>[2] = {}) => () => {
+  if (hasUnsent()) throw new Unsent();
+  editor.openEditor(desk, kind, options);
+};
+const openShow = (records: AnyRecord[]) => () => {
+  if (hasUnsent()) throw new Unsent();
+  editor.openShow(desk, records);
+};
+const pressed = (run: () => void | Promise<void>) => () => void attempt(run);
+
+const additions = (): Action[] => [
+  { sign: 'check', label: 'Работу', run: openEditor('entry', { area: areaFilter }) },
+  { sign: 'now', label: 'Задачу', run: openEditor('task') },
+  { sign: 'box', label: 'Материал', run: openEditor('material') },
+];
+
+async function hideRecord(record: AnyRecord) {
+  const lost = record.state === 'accepted' ? '. Отметка «Принято» сотрётся' : '';
+  if (!confirm(`Скрыть «${record.content.title}» от клиента? Он перестанет это видеть${lost}`)) return;
+  await manage('hide', { record: record.id });
+  say('Скрыто от клиента');
+}
+async function removeRecord(record: AnyRecord) {
+  const { title } = record.content;
+  if (record.draft !== 'new') {
+    if (!confirm(`Клиент видит «${title}». Скрыть от него и удалить?`)) return;
+    await manage('hide', { record: record.id });
+  }
+  await manage('remove', { record: record.id });
+  say(`Удалено: «${title}»`, async () => {
+    const { steps } = await ask<{ steps: Step[] }>('history');
+    const step = steps.find((one) => one.action === 'remove' && one.title === title && one.restorable);
+    if (step) await manage('restore', { step: step.id });
+  });
+}
+
+/** Next to the title of every record: change it, and the rest behind three dots */
+function toolsView(record: AnyRecord) {
+  if (!data.manage || !record.mine) return null;
+  const { kind, draft, content: { title } } = record;
   return el(
     'div',
-    { className: 'week-pay' },
-    payment && payment.amount !== null && el('p', {}, sumOf(payment.amount, payment.hours)),
-    ...(payment?.parts && payment.parts.length > 1 ? payment.parts : []).map(({ name, amount, hours }) =>
-      el('p', { className: 'quiet' }, `${name}: ${sumOf(amount, hours)}`)),
-    waiting.length > 0 && actionButton(`${data.owner ? 'Показать неделю клиенту' : 'Показать мои работы клиенту'} (${waiting.length})`, () => publish(waiting), 'button strong'),
-    data.owner && payment?.status === 'not_ready' && actionButton('Готово к оплате', setPayment('ready')),
-    data.owner && payment?.status === 'ready' && actionButton('Ещё не готово к оплате', setPayment('not_ready')),
-    payment?.status === 'paid' && el('p', { className: 'quiet' }, `Оплату отметил ${signOf(payment.paid_by, payment.paid_at)}`),
-    data.owner && payment?.status === 'paid' && actionButton('Снять отметку', takeBack, 'link'),
+    { className: 'tools' },
+    el('button', { type: 'button', className: 'button light', onclick: pressed(openEditor(kind, { from: record })), 'aria-label': `Изменить: ${title}` }, icon('edit'), el('span', {}, 'Изменить')),
+    menuButton('square', `Ещё: ${title}`, [icon('more')], () => [
+      waitingIn([record]).length > 0 && { sign: 'eye', label: draft === 'new' ? 'Показать клиенту' : 'Показать новый вариант', run: openShow([record]) },
+      draft !== 'new' && { sign: 'hide', label: 'Скрыть от клиента', run: () => hideRecord(record) },
+      { sign: 'copy', label: 'Сделать копию', run: openEditor(kind, { from: record, isCopy: true }) },
+      { sign: 'bin' as const, label: 'Удалить', run: () => removeRecord(record) },
+    ].filter((action): action is Action => Boolean(action))),
   );
+}
+
+/** Says who sees the record; while the client sees nothing at all, a mark on every record says nothing */
+function sightView({ draft }: AnyRecord) {
+  if (!data.records.some((one) => one.draft !== 'new')) return null;
+  return el('span', { className: draft === 'new' ? '' : 'seen' }, { new: 'Клиент не видит', changed: 'Клиент видит прежний вариант', seen: 'Клиент видит' }[draft ?? 'seen']);
+}
+
+// ---------- the team's menu ----------
+
+const SCREENS = { now: ['Сейчас', 'now'], made: ['Сделано', 'check'], files: ['Материалы', 'box'], talk: ['Комментарии', 'comment'] } as const;
+type Screen = keyof typeof SCREENS;
+const isScreen = (name: string): name is Screen => Object.hasOwn(SCREENS, name);
+let screen: Screen = isScreen(view) ? view : 'made';
+/** Only works of this area are on the screen; empty for all of them */
+let areaFilter = '';
+
+const LOST = 'Ответ клиенту не отправлен. Уйти без него?';
+const placeFor = (name: Screen) => `#${key ?? project}/${name}`;
+function goScreen(name: Screen) {
+  if (hasUnsent() && !confirm(LOST)) return;
+  if (name !== screen) history.pushState(null, '', placeFor(name));
+  screen = name;
+  draw();
+  scrollTo(0, 0);
+  root.querySelector<HTMLElement>('main')!.focus({ preventScroll: true });
+}
+/** Leads to one record, wherever it is */
+function goTo(record: AnyRecord) {
+  const name = ({ entry: 'made', task: 'now', material: 'files' } as const)[record.kind];
+  if (name !== screen) history.pushState(null, '', placeFor(name));
+  screen = name;
+  if (record.week) openWeeks.add(record.week);
+  if (record.kind === 'entry' && areaFilter !== record.content.area) areaFilter = '';
+  draw();
+  const node = document.getElementById(`record-${record.id}`);
+  const folded = node?.closest('details');
+  if (folded) folded.open = true;
+  node?.scrollIntoView({ block: 'start' });
+  node?.querySelector<HTMLElement>('.tools button')?.focus({ preventScroll: true });
+}
+
+function menuView() {
+  const { records, project: name } = data;
+  const meant = records.filter((record) => record.draft !== 'new' || !isClosed(record));
+  const waiting = waitingIn(records);
+  const seen = meant.filter((record) => record.draft !== 'new').length;
+  const counts: Record<Screen, number> = {
+    now: records.filter((record) => record.kind === 'task' && !isClosed(record)).length,
+    made: records.filter(isEntry).length,
+    files: records.filter(({ kind }) => kind === 'material').length,
+    talk: openComments().length,
+  };
+  const item = (sign: Action['sign'], label: string, run: () => void | Promise<void>, extra: Child = null, current?: boolean) =>
+    el('button', { type: 'button', className: 'item', onclick: pressed(run), ...(current !== undefined && { 'aria-current': current ? 'page' : 'false' }) }, icon(sign), el('span', {}, label), extra);
+  const screens = Object.entries(SCREENS).map(([key, [label, sign]]) => {
+    const count = el('b', {}, String(counts[key as Screen]));
+    if (key === 'talk') drawMap = () => (count.textContent = String(openComments().length));
+    return item(sign, label, () => goScreen(key as Screen), count, key === screen);
+  });
+  const others = projects.filter(({ slug }) => slug !== project);
+  const sight = !seen ? 'Клиент пока ничего не видит' : meant.some((record) => record.draft) ? `Клиент видит ${seen} из ${meant.length}` : 'Клиент видит всё';
+
+  return el(
+    'nav',
+    { className: 'menu', id: 'menu', popover: 'auto', 'aria-label': 'Меню проекта' },
+    others.length
+      ? menuButton('item project', `${name}. Другие проекты`, [el('span', {}, name), icon('chevron')], () =>
+        others.map(({ slug, name }) => ({ sign: 'box', label: name, run: () => location.assign(`#${slug}`) })))
+      : el('p', { className: 'item project' }, name),
+    menuButton('button strong', 'Добавить', [icon('plus'), 'Добавить'], additions),
+    ...screens,
+    el('p', { className: 'sight' }, sight),
+    waiting.length > 0 && item('send', data.owner ? 'Показать клиенту' : 'Показать моё клиенту', openShow(waiting), el('b', {}, String(waiting.length))),
+    item('eye', 'Как увидит клиент', () => look('client')),
+    data.owner && item('link', 'Ссылка для клиента', openLinks),
+    el(
+      'div',
+      { className: 'last' },
+      item('clock', 'История', openHistory),
+      account && item('plug', 'Мои агенты', openAgents),
+      account && item('out', 'Выйти', leave, el('b', {}, data.me)),
+    ),
+  );
+}
+
+/** On a phone the menu is behind a button */
+function slimBar(menu: HTMLElement) {
+  const open = el('button', { type: 'button', className: 'square', 'aria-label': 'Меню' }, icon('menu'));
+  open.popoverTargetElement = menu;
+  return el('div', { className: 'slim' }, open, el('strong', {}, data.project), menuButton('square plus', 'Добавить', [icon('plus')], additions));
+}
+
+// ---------- the team's screens ----------
+
+const screenHead = (label: string, action: string, run: () => void | Promise<void>) =>
+  el('div', { className: 'screen-head' }, el('h1', {}, label), el('button', { type: 'button', className: 'button', onclick: pressed(run) }, icon('plus'), action));
+
+const sumOf = (amount: number | null, hours: number | null) =>
+  [hours !== null && formatHours(hours), amount !== null && formatMoney(amount)].filter(Boolean).join(', ');
+/** The client pays for a whole week, so until it is shown whole they are asked for nothing */
+const isHeldBack = (week: Week) => week.payment?.status === 'ready' && entriesOf(week.from).some(({ draft }) => draft === 'new');
+
+/** The state of the payment stands in the row of the week and is changed right there */
+function paymentView(week: Week) {
+  const { payment } = week;
+  if (!payment) return null;
+  const { status } = payment;
+  if (status === 'paid') return el('span', { className: 'done' }, icon('check'), PAYMENT_LABELS.paid);
+  if (!data.owner) return el('span', { className: status === 'ready' ? 'tag yours' : 'quiet' }, PAYMENT_LABELS[status]);
+  const select = el(
+    'select',
+    { className: status, 'aria-label': `Оплата, ${formatWeek(week.from)}` },
+    ...(['not_ready', 'ready'] as const).map((value) => el('option', { value, defaultSelected: value === status }, PAYMENT_LABELS[value])),
+  );
+  select.onchange = async () => {
+    const next = select.value;
+    const untimed = entriesOf(week.from).filter(({ content }) => content.hours === undefined).length;
+    const isAgreed = next !== 'ready' || !untimed ||
+      confirm(`Не записано время: ${plural(untimed, 'работа', 'работы', 'работ')}. В сумму они не войдут. Отметить неделю готовой к оплате?`);
+    await attempt(async () => {
+      if (!isAgreed) return;
+      await manage('pay', { week: week.from, status: next, shown: status });
+      say(next !== 'ready' ? 'Неделя не готова к оплате' : isHeldBack(data.weeks.find(({ from }) => from === week.from)!)
+        ? 'Готово к оплате. Клиент увидит сумму, когда вы покажете всю неделю' : 'Готово к оплате. Клиент видит сумму');
+    });
+    // Still here when nothing has changed
+    select.value = status;
+  };
+  return select;
+}
+
+function jobView(record: EntryRecord, shots: Shot[]) {
+  const { day, title, text, area, hours, note, items } = record.content;
+  const hasTalk = record.draft !== 'new' || data.comments.some((comment) => comment.record_id === record.id);
+  const gallery = galleryView(record, shots);
+  return el(
+    'article',
+    { className: 'job', id: `record-${record.id}` },
+    el('div', { className: 'heading' }, el('h3', {}, title), toolsView(record)),
+    text && el('p', { className: 'text' }, text),
+    el(
+      'p',
+      { className: 'quiet facts' },
+      area ? areaLabel(area) : el('span', { className: 'wrong' }, 'Направление не выбрано'),
+      el('span', {}, [record.person, day ? dayFormat.format(new Date(day)) : 'за неделю'].join(', ')),
+      hours === undefined
+        ? el('span', { className: 'wrong' }, 'Время не записано')
+        : el('span', {}, hours > 0 ? formatHours(hours) : note || 'Без времени'),
+      sightView(record),
+    ),
+    ...itemRows(record.week, items),
+    gallery ?? (record.mine && el('button', { type: 'button', className: 'add-photos', onclick: pressed(openEditor('entry', { from: record, toPhotos: true })) }, icon('picture'), 'Добавить фото')),
+    hasTalk && talkView(record),
+  );
+}
+
+function deskWeek(week: Week) {
+  const records = entriesOf(week.from);
+  const shown = areaFilter ? records.filter(({ content }) => content.area === areaFilter) : records;
+  if (!shown.length) return null;
+  const { payment } = week;
+  const id = `week-${week.from}`;
+  const waiting = waitingIn(records);
+  const body = el('div', { className: 'desk-body', id, hidden: true });
+  const title = el('button', { type: 'button', 'aria-expanded': 'false', 'aria-controls': id }, formatWeek(week.from), icon('chevron'));
+  const header = el(
+    'header',
+    {},
+    el('h2', {}, title),
+    barView(byArea(records)),
+    el('span', { className: 'amount' }, payment?.amount ? formatMoney(payment.amount) : ''),
+    el('span', { className: 'pay-state' }, paymentView(week)),
+  );
+
+  const fill = () => {
+    const shots: Shot[] = [];
+    const takeBack = async () => {
+      if (confirm('Снять отметку «Оплачено»? Клиент снова увидит неделю к оплате')) await manage('pay', { week: week.from, status: 'ready', shown: 'paid' });
+    };
+    const parts = payment?.parts ?? [];
+    body.append(...present(
+      el(
+        'div',
+        { className: 'quiet facts' },
+        payment?.hours ? el('span', {}, `Всего ${formatHours(payment.hours)}`) : null,
+        ...(parts.length > 1 ? parts : []).map(({ name, amount, hours }) => el('span', {}, `${name}: ${sumOf(amount, hours)}`)),
+        isHeldBack(week) && el('span', {}, 'Клиент увидит сумму, когда вы покажете всю неделю'),
+        payment?.status === 'paid' && el('span', {}, `Оплату отметил ${signOf(payment.paid_by, payment.paid_at)}`),
+        payment?.status === 'paid' && data.owner && el('button', { type: 'button', className: 'link', onclick: pressed(takeBack) }, 'Снять отметку'),
+        waiting.length > 0 && el('button', { type: 'button', className: 'link', onclick: pressed(openShow(waiting)) }, `Показать неделю клиенту (${waiting.length})`),
+      ),
+      el('div', { className: 'jobs' }, ...shown
+        .toSorted((a, b) => (b.content.day ?? '').localeCompare(a.content.day ?? ''))
+        .map((record) => jobView(record, shots))),
+    ));
+  };
+  const turn = (isOpen: boolean) => {
+    if (isOpen && !body.childElementCount) fill();
+    body.hidden = !isOpen;
+    title.setAttribute('aria-expanded', String(isOpen));
+    if (isOpen) openWeeks.add(week.from);
+    else openWeeks.delete(week.from);
+  };
+  // The whole row turns the week, except the payment in it
+  header.onclick = ({ target }) => {
+    if (!(target as Element).closest('.pay-state')) turn(body.hidden);
+  };
+  return { from: week.from, open: () => turn(true), node: el('section', { className: 'desk-week' }, header, body) };
+}
+
+function madeScreen() {
+  if (areaFilter && !areas.includes(areaFilter)) areaFilter = '';
+  const used = new Set(data.records.filter(isEntry).map(({ content }) => content.area));
+  const own = areas.filter((area) => area && used.has(area));
+  const filter = (area: string, label: Child) =>
+    el('button', {
+      type: 'button', 'aria-pressed': String(area === areaFilter),
+      onclick: () => {
+        areaFilter = area;
+        draw();
+        root.querySelector<HTMLElement>('.filter [aria-pressed="true"]')?.focus();
+      },
+    }, label);
+  const weeks = data.weeks.map(deskWeek).filter((week) => week !== null);
+  for (const week of weeks) if (openWeeks.has(week.from)) week.open();
+  if (!weeks.some(({ from }) => openWeeks.has(from))) weeks[0]?.open();
+  return [
+    screenHead('Сделано', 'Добавить работу', openEditor('entry', { area: areaFilter })),
+    own.length > 1 && el('div', { className: 'filter', role: 'group', 'aria-label': 'Направление' }, filter('', 'Все'), ...own.map((area) => filter(area, areaLabel(area)))),
+    ...weeks.map(({ node }) => node),
+    !weeks.length && el('p', { className: 'quiet' }, 'Здесь появятся работы. Добавьте первую или попросите своего агента'),
+  ];
+}
+
+function talkScreen() {
+  const rowsOf = (comments: Comment[]) => comments.flatMap((comment) => {
+    const record = data.records.find((one) => one.id === comment.record_id);
+    return record
+      ? [el(
+        'li',
+        {},
+        el('h2', {}, el('button', { type: 'button', className: 'link', onclick: pressed(() => goTo(record)) }, record.content.title)),
+        el('ol', { className: 'comments' }, commentView(comment, comment.item ? { note: 'Метка на картинке' } : {})),
+      )]
+      : [];
+  });
+  const newest = data.comments.toReversed();
+  const open = rowsOf(newest.filter(({ done_at }) => !done_at));
+  const closed = rowsOf(newest.filter(({ done_at, team }) => done_at && !team));
+  return [
+    el('div', { className: 'screen-head' }, el('h1', {}, 'Комментарии')),
+    open.length ? el('ul', { className: 'threads' }, ...open) : el('p', { className: 'quiet' }, 'Открытых комментариев нет'),
+    closed.length > 0 && el('details', { className: 'closed' }, el('summary', {}, `Закрытые (${closed.length})`), el('ul', { className: 'threads' }, ...closed)),
+  ];
+}
+
+/** Whatever stands still without the client goes to the client, whatever its status */
+const isWaiting = ({ content: { status, need } }: TaskRecord) =>
+  status === 'waiting' || (status !== 'paused' && status !== 'done' && Boolean(need));
+
+function drawDesk() {
+  const materials = data.records.filter((record) => record.kind === 'material');
+  const tasks = data.records.filter((record) => record.kind === 'task');
+  const screens: Record<Screen, () => Child[]> = {
+    now: () => [
+      screenHead('Сейчас', 'Добавить задачу', openEditor('task')),
+      el('div', { className: 'now' }, asksView(tasks.filter(isWaiting)), el('div', {}, ...tasksView(tasks.filter((task) => !isWaiting(task))))),
+    ],
+    made: madeScreen,
+    files: () => [
+      screenHead('Материалы', 'Добавить материал', openEditor('material')),
+      materials.length ? el('div', { className: 'materials' }, ...materials.map(materialView)) : el('p', { className: 'quiet' }, 'Здесь появятся документы, файлы и ссылки'),
+    ],
+    talk: talkScreen,
+  };
+  const menu = menuView();
+  root.replaceChildren(slimBar(menu), el('div', { className: 'desk' }, menu, el('main', { tabIndex: -1 }, ...screens[screen]())));
 }
 
 /** Which look is on the screen: the team can see the page as the client will */
@@ -988,6 +1082,7 @@ async function look(as?: 'client') {
   if (hasUnsent()) throw new Unsent();
   data = await ask<Project>('open', as && { as });
   draw();
+  scrollTo(0, 0);
 }
 
 function openLinks() {
@@ -1143,34 +1238,14 @@ async function leave() {
   location.assign(location.pathname);
 }
 
-function topBar() {
-  if (data.preview) {
-    return el(
-      'div',
-      { className: 'preview' },
-      el('p', {}, isTeam ? 'Так клиент увидит страницу, когда всё показано' : 'Просмотр черновика'),
-      isTeam && actionButton('Вернуться к управлению', () => look()),
-    );
-  }
-  if (!data.manage) return null;
-  const meant = data.records.filter((record) => record.draft !== 'new' || !isClosed(record));
-  const waiting = meant.filter((record) => record.draft && record.mine);
-  const seen = meant.filter((record) => record.draft !== 'new').length;
-  const total = meant.length;
-  const showAll = async () => {
-    if (confirm(`Показать клиенту ${data.owner ? 'всё' : 'всё ваше'}: ${plural(waiting.length, 'запись', 'записи', 'записей')}? Он увидит их сразу`)) await publish(waiting);
-  };
+/** Over the page when it is only a look at it */
+function previewBar() {
+  if (!data.preview) return null;
   return el(
     'div',
     { className: 'preview' },
-    el('p', {}, el('b', {}, account ? `${data.me}. ` : 'Управление. '), !seen ? 'Клиент пока ничего не видит' : meant.some((record) => record.draft) ? `Клиент видит ${seen} из ${total}` : 'Клиент видит всё'),
-    waiting.length > 0 && actionButton(`${data.owner ? 'Показать всё клиенту' : 'Показать моё клиенту'} (${waiting.length})`, showAll),
-    actionButton('Посмотреть как клиент', () => look('client')),
-    el('button', { type: 'button', className: 'button', onclick: openHistory }, 'История'),
-    data.owner && el('button', { type: 'button', className: 'button', onclick: openLinks }, 'Ссылка для клиента'),
-    projects.length > 1 && el('button', { type: 'button', className: 'button', onclick: () => location.assign(location.pathname) }, 'Мои проекты'),
-    account && el('button', { type: 'button', className: 'button', onclick: openAgents }, 'Мои агенты'),
-    account && actionButton('Выйти', leave),
+    el('p', {}, isTeam ? 'Так клиент увидит страницу, когда всё показано' : 'Просмотр черновика'),
+    isTeam && actionButton('Вернуться к управлению', () => look()),
   );
 }
 
@@ -1311,11 +1386,12 @@ function asksView(tasks: TaskRecord[]) {
       'li',
       { id: `record-${record.id}` },
       el('p', { className: 'ask' }, need || title, draftTag(record)),
+      toolsView(record),
       need && el('p', {}, title),
       text && el('p', { className: 'text' }, text),
       source && el('p', { className: 'quiet' }, source),
+      data.manage && el('p', { className: 'quiet facts' }, el('span', {}, `Делает ${record.person}`), sightView(record)),
       answerView(record, true),
-      data.manage && controlsView(record),
     );
   });
   return moneyView((node) => {
@@ -1333,6 +1409,7 @@ function asksView(tasks: TaskRecord[]) {
             {},
             el('p', { className: 'ask' }, `Оплатить ${formatMoney(week.payment!.amount!)}`),
             el('p', {}, `Неделя ${formatWeek(week.from)}${data.manage ? `, ${formatHours(week.payment!.hours!)}` : ''}`),
+            data.manage && isHeldBack(week) && el('p', { className: 'quiet' }, 'Клиент увидит, когда вы покажете всю неделю'),
             !data.manage && payButton(week),
           )),
         ...asks,
@@ -1348,11 +1425,10 @@ function taskView(record: TaskRecord) {
   return el(
     'li',
     { id: `record-${record.id}` },
-    el('p', { className: 'title' }, title, draftTag(record)),
+    el('div', { className: 'heading' }, el('p', { className: 'title' }, title, draftTag(record)), toolsView(record)),
     text && el('p', { className: 'text' }, text),
-    el('p', { className: 'quiet' }, area && areaLabel(area), el('span', {}, `Делает ${record.person}`), due && el('span', {}, due), source && el('span', {}, source)),
+    el('p', { className: 'quiet facts' }, area && areaLabel(area), el('span', {}, `Делает ${record.person}`), due && el('span', {}, due), source && el('span', {}, source), data.manage && sightView(record)),
     answerView(record, false),
-    data.manage && controlsView(record),
   );
 }
 
@@ -1371,30 +1447,32 @@ function tasksView(tasks: TaskRecord[]) {
 /** Weeks the reader has opened stay open when the page is drawn again */
 const openWeeks = new Set<string>();
 
+/** What the week went to, in colours */
+function barView(groups: ReturnType<typeof byArea>) {
+  const hasShares = groups.some(({ share }) => share > 0);
+  return el(
+    'span',
+    { className: 'bar', 'aria-hidden': 'true' },
+    ...groups.filter(({ share }) => share > 0 || !hasShares).map(({ area, share }) =>
+      el('span', { className: areaClass(area), style: `flex-grow:${share || 1}`, 'data-name': area })),
+  );
+}
+
 /** A week is a row with a bar: its colours show what the week went to. The row opens the works */
 function weekView(week: Week, isOnly: boolean) {
   const records = entriesOf(week.from);
   const groups = byArea(records);
   const id = `week-${week.from}`;
   const body = el('div', { className: 'week-body', id, hidden: true });
-  const hasShares = groups.some(({ share }) => share > 0);
-
-  const bar = el(
-    'span',
-    { className: 'bar', 'aria-hidden': 'true' },
-    ...groups.filter(({ share }) => share > 0 || !hasShares).map(({ area, share }) =>
-      el('span', { className: areaClass(area), style: `flex-grow:${share || 1}`, 'data-name': area })),
-  );
   const row = el(
     'button',
     { type: 'button', className: 'week-row', 'aria-expanded': 'false', 'aria-controls': id },
     el('span', { className: 'period' }, formatWeek(week.from)),
-    bar,
+    barView(groups),
     week.payment && moneyView((node) => {
-      const { status, amount } = week.payment!;
+      const { status } = week.payment!;
       node.replaceChildren(
-        data.manage && amount !== null ? el('span', { className: 'amount' }, formatMoney(amount)) : '',
-        data.manage || status !== 'not_ready'
+        status !== 'not_ready'
           ? el('span', { className: { paid: 'done', ready: 'tag yours', not_ready: 'quiet' }[status] }, status === 'paid' && icon('check'), PAYMENT_LABELS[status])
           : '',
       );
@@ -1420,8 +1498,7 @@ function weekView(week: Week, isOnly: boolean) {
             ),
           )),
       );
-      if (data.manage) body.append(weekControls(week, records));
-      else if (week.payment) {
+      if (week.payment) {
         body.append(moneyView((node) => {
           const { status, paid_by, paid_at } = week.payment!;
           node.replaceChildren(...present(
@@ -1476,20 +1553,20 @@ function materialView(record: MaterialRecord) {
       : shots.length
         ? el('button', { type: 'button', className: coverClass, onclick: look, tabIndex: -1, 'aria-hidden': 'true' }, picture)
         : el('div', { className: coverClass }, picture)),
-    el('h3', {}, title, draftTag(record)),
+    data.manage ? el('div', { className: 'heading' }, el('h3', {}, title), toolsView(record)) : el('h3', {}, title, draftTag(record)),
     note && el('p', { className: 'quiet' }, note),
+    data.manage && el('p', { className: 'quiet' }, sightView(record)),
     ...(rows.length > FILES_IN_SIGHT
       ? [el('details', {}, el('summary', {}, `Все файлы (${rows.length})`), ...rows)]
       : rows),
     el(
       'div',
       { className: 'take' },
-      link && el('a', { className: 'button', href: link.url, 'aria-label': `Открыть: ${title}`, ...OUTSIDE }, link.title || 'Открыть', icon('outside')),
+      link && el('a', { className: 'button', href: link.url, 'aria-label': `Открыть: ${title}`, ...OUTSIDE }, link.title === link.url ? 'Открыть' : link.title || 'Открыть', icon('outside')),
       shots.length > 0 && el('button', { type: 'button', className: 'button', onclick: look }, `Посмотреть (${shots.length})`),
       file && downloadButton(null, file.file, file.name, `Скачать, ${formatBytes(file.bytes)}`, 'button'),
-      talkView(record),
+      (!data.manage || record.draft !== 'new' || data.comments.some((comment) => comment.record_id === record.id)) && talkView(record),
     ),
-    data.manage && controlsView(record),
   );
 }
 
@@ -1540,14 +1617,21 @@ function draw() {
   drawers.clear();
   moneyDrawers.length = 0;
 
-  const { weeks } = data;
   listAreas();
+  // The place the reader is looking at stays where it was
+  const anchor = [...root.querySelectorAll('[id^="record-"], [aria-controls^="week-"]')].find((node) => node.checkVisibility() && node.getBoundingClientRect().top >= 0);
+  const anchorName = anchor?.id ? `#${anchor.id}` : anchor && `[aria-controls="${anchor.getAttribute('aria-controls')}"]`;
+  const before = anchor?.getBoundingClientRect().top;
+  if (data.manage) drawDesk();
+  else drawPage(signal);
+  if (anchorName) scrollBy(0, (root.querySelector(anchorName)?.getBoundingClientRect().top ?? before!) - before!);
+}
+
+/** The page as the client sees it */
+function drawPage(signal: AbortSignal) {
+  const { weeks } = data;
   const materials = data.records.filter((record) => record.kind === 'material');
   const tasks = data.records.filter((record) => record.kind === 'task');
-  // Whatever stands still without the client goes to the client, whatever its status
-  const isWaiting = ({ content: { status, need } }: TaskRecord) =>
-    status === 'waiting' || (status !== 'paused' && status !== 'done' && Boolean(need));
-
   const parts: { title: string; node: HTMLElement }[] = [];
   const part = (title: string, className: string, ...children: Child[]) =>
     parts.push({ title, node: el('section', { className: `part ${className}`, tabIndex: -1, 'aria-label': title }, ...children) });
@@ -1594,7 +1678,7 @@ function draw() {
     el('button', { type: 'button', className: 'button', onclick: () => jump(made) }, 'Посмотреть, что сделано', icon('down')),
   );
 
-  const map = el('nav', { 'aria-label': 'Разделы' });
+  const map = el('nav', { className: 'map', 'aria-label': 'Разделы' });
   let seen = parts[0]?.title;
   drawMap = () => {
     const count = openComments().length;
@@ -1610,14 +1694,9 @@ function draw() {
     map.hidden = !map.childElementCount;
   };
 
-  // The place the reader is looking at stays where it was
-  const anchor = [...root.querySelectorAll('[id^="record-"], .week-row')].find((node) => node.checkVisibility() && node.getBoundingClientRect().top >= 0);
-  const anchorName = anchor?.id ? `#${anchor.id}` : anchor && `[aria-controls="${anchor.getAttribute('aria-controls')}"]`;
-  const before = anchor?.getBoundingClientRect().top;
-
   root.replaceChildren(
     ...present(
-      topBar(),
+      previewBar(),
       map,
       el(
         'header',
@@ -1630,7 +1709,6 @@ function draw() {
     ),
   );
   drawMap();
-  if (anchorName) scrollBy(0, (root.querySelector(anchorName)?.getBoundingClientRect().top ?? before!) - before!);
 
   // The map shows where the reader is: the last part whose top has passed the upper third of the screen
   const observer = new IntersectionObserver(() => {
@@ -1688,8 +1766,6 @@ async function enter() {
   const only = projects.length === 1 && !place ? projects[0]!.slug : place;
   if (!projects.some(({ slug }) => slug === only)) return showProjects(), false;
   project = only;
-  // Not a new step in the history of the browser
-  history.replaceState(null, '', `#${project}`);
   return true;
 }
 
@@ -1701,6 +1777,11 @@ async function start() {
     const files = Promise.resolve(data.files);
     addresses.set(null, { at: Date.now(), files });
     if (data.weeks[0]) addresses.set(data.weeks[0].from, { at: Date.now(), files });
+    if (data.manage) {
+      editor = await import('./editor');
+      // Not a new step in the history of the browser
+      history.replaceState(null, '', placeFor(screen));
+    }
     draw();
   } catch (error) {
     const status = error instanceof Refusal ? error.status : 0;
@@ -1720,5 +1801,13 @@ async function start() {
   }
 }
 
-addEventListener('hashchange', () => location.reload());
+addEventListener('hashchange', () => {
+  const [base, name = ''] = readPlace().split('/');
+  if (!data?.manage || base !== (key ?? project)) return location.reload();
+  const next = isScreen(name) ? name : 'made';
+  if (next === screen) return;
+  if (hasUnsent() && !confirm(LOST)) return history.pushState(null, '', placeFor(screen));
+  screen = next;
+  draw();
+});
 start();

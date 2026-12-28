@@ -1,0 +1,877 @@
+/* What only the team sees: the menu, its screens and the panel where everything is changed by hand.
+   Comes together with scripts/editor.ts, so the client's page never loads it. Colours and letters are in project.css */
+
+:root {
+  --press: #e4e4e0;
+}
+
+body:has(.desk) {
+  max-width: none;
+  padding: 0;
+}
+
+/* ---------- menu ---------- */
+
+.desk {
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr);
+}
+
+.desk > main {
+  max-width: 1180px;
+  padding: 40px 48px 160px;
+  outline: none;
+}
+
+.desk > main > p {
+  max-width: 34em;
+}
+
+.slim {
+  display: none;
+}
+
+.menu {
+  position: sticky;
+  inset: 0 auto auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 16px 12px;
+  overflow-y: auto;
+  border: 0;
+  background: var(--shade);
+  color: inherit;
+}
+
+.menu .item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.menu .item b {
+  margin-left: auto;
+  color: var(--soft);
+  font-size: var(--small);
+  font-weight: 500;
+}
+
+.menu .item[aria-current='page'] {
+  background: var(--paper);
+  font-weight: 650;
+}
+
+.menu .project {
+  font-size: var(--text);
+  font-weight: 700;
+}
+
+.menu .project > .icon {
+  margin-left: auto;
+}
+
+.menu-of {
+  display: contents;
+}
+
+.menu .button {
+  width: 100%;
+  margin-block: 8px 16px;
+}
+
+.menu .sight {
+  padding: 20px 12px 4px;
+  color: var(--soft);
+  font-size: var(--small);
+}
+
+.menu .last {
+  margin-top: auto;
+  padding-top: 24px;
+}
+
+.pop {
+  position: fixed;
+  inset: auto;
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.14);
+}
+
+.pop button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 16px;
+}
+
+/* ---------- screens ---------- */
+
+.screen-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 28px;
+}
+
+.screen-head h1 {
+  font-size: var(--part);
+}
+
+.filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 28px;
+}
+
+.filter button,
+.chips label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: var(--shade);
+  font-size: var(--small);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.filter [aria-pressed='true'],
+.chips label:has(:checked) {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.heading > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tools {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.tools .square {
+  width: 40px;
+  height: 40px;
+}
+
+.tools .icon-more {
+  stroke-width: 3;
+}
+
+.button.light {
+  min-height: 40px;
+  padding: 6px 14px;
+  border-color: transparent;
+  background: var(--shade);
+  font-size: var(--small);
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+}
+
+.facts .link {
+  min-height: 32px;
+  color: var(--ink);
+}
+
+.wrong {
+  color: var(--wrong);
+}
+
+.seen {
+  color: var(--done);
+  font-weight: 550;
+}
+
+/* ---------- done ---------- */
+
+.desk-week {
+  border-top: 1.5px solid var(--line);
+}
+
+.desk-week > header {
+  display: grid;
+  grid-template-columns: 220px minmax(60px, 1fr) minmax(84px, auto) 190px;
+  align-items: center;
+  gap: 20px;
+  min-height: 76px;
+  cursor: pointer;
+}
+
+.desk-week .bar {
+  grid-area: auto;
+  height: 16px;
+}
+
+.desk-week h2 button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-size: var(--text);
+  font-weight: 650;
+}
+
+.amount {
+  text-align: right;
+}
+
+.pay-state {
+  cursor: default;
+  font-size: var(--small);
+}
+
+.pay-state select {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 34px 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--shade) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23161616' stroke-width='2.4'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 16px;
+  color: inherit;
+  font: inherit;
+  font-weight: 550;
+  appearance: none;
+  cursor: pointer;
+}
+
+.pay-state .ready:is(select) {
+  background-color: var(--yours);
+}
+
+.pay-state .done {
+  padding-left: 12px;
+}
+
+.desk-body {
+  padding-block: 4px 64px;
+}
+
+.jobs {
+  display: grid;
+  gap: 48px;
+  margin-top: 20px;
+}
+
+.job,
+.desk [id^='record-'] {
+  scroll-margin-top: 24px;
+}
+
+.job h3 {
+  font-size: var(--title);
+  line-height: 1.3;
+}
+
+.job > .text {
+  max-width: 62ch;
+  margin-top: 4px;
+}
+
+.job > .facts {
+  margin-top: 6px;
+}
+
+.job > .talk {
+  margin-top: 12px;
+}
+
+.add-photos {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-top: 14px;
+  padding: 8px 14px;
+  border: 1.5px dashed var(--edge);
+  border-radius: 8px;
+  color: var(--soft);
+  font-size: var(--small);
+}
+
+/* ---------- now, materials, comments ---------- */
+
+.asks li:has(> .tools) > .tools {
+  grid-area: 1 / 2;
+}
+
+.asks li:has(> .tools) > p:not(.ask) {
+  grid-column: 1 / -1;
+}
+
+.asks .button.light {
+  background: rgb(255 255 255 / 0.55);
+}
+
+.tasks .heading .title {
+  padding-top: 5px;
+}
+
+.material .heading {
+  gap: 8px;
+}
+
+.material .heading h3 {
+  font-size: 22px;
+  line-height: 1.25;
+  padding-top: 5px;
+}
+
+.threads > li {
+  max-width: 720px;
+  padding-block: 20px;
+  border-top: 1.5px solid var(--line);
+}
+
+.threads h2 {
+  margin-bottom: 8px;
+  font-size: var(--text);
+}
+
+.threads h2 .link {
+  min-height: 40px;
+}
+
+.closed {
+  margin-top: 40px;
+}
+
+/* ---------- the panel ---------- */
+
+#editor {
+  width: min(640px, 100vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+#editor::backdrop {
+  background: rgb(22 22 22 / 0.4);
+}
+
+#editor form {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+#editor header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px 10px 28px;
+}
+
+#editor h2 {
+  font-size: var(--week);
+}
+
+.fields {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 28px 32px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.all {
+  display: grid;
+  gap: 26px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field > :is(span, .name, legend) {
+  padding: 0;
+  font-size: var(--small);
+  font-weight: 600;
+}
+
+.field > legend {
+  margin-bottom: 8px;
+}
+
+#editor :is(input:not([type='radio'], [type='checkbox']), textarea) {
+  width: 100%;
+  min-height: 46px;
+  padding: 9px 13px;
+  border: 1.5px solid var(--edge);
+  border-radius: 8px;
+  background: var(--paper);
+  color: inherit;
+  font: inherit;
+  font-size: 17px;
+}
+
+#editor textarea {
+  min-height: 78px;
+  max-height: 50dvh;
+  resize: vertical;
+  field-sizing: content;
+}
+
+#editor :is(input, textarea):focus-visible {
+  outline: 3px solid var(--area-2);
+  outline-offset: 0;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chips input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chips label:has(:focus-visible) {
+  outline: 3px solid var(--area-2);
+  outline-offset: 2px;
+}
+
+.chips label:has(:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pair-of {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.time {
+  display: flex;
+  gap: 6px;
+}
+
+.time input {
+  text-align: center;
+}
+
+.time button {
+  flex: none;
+  width: 46px;
+  border-radius: 8px;
+  background: var(--shade);
+  font-size: 22px;
+  text-align: center;
+}
+
+.drop {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 22px;
+  border: 1.5px dashed var(--edge);
+  border-radius: 10px;
+  text-align: center;
+}
+
+.drop > .icon {
+  font-size: 24px;
+}
+
+.over .drop {
+  border-color: var(--ink);
+  background: var(--shade);
+}
+
+.shots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 16px;
+}
+
+.shots > li {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.shot {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--shade);
+  cursor: grab;
+}
+
+.shot > .half {
+  height: 100%;
+}
+
+.shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.dragged {
+  opacity: 0.35;
+}
+
+.into .shot {
+  outline: 3px solid var(--area-2);
+}
+
+.moves {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  gap: 4px;
+}
+
+.moves button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+  background: var(--paper);
+}
+
+#editor :is(.shots, .papers) input {
+  min-height: 42px;
+  padding-block: 6px;
+  font-size: 16px;
+}
+
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 16px;
+}
+
+.acts .link {
+  min-height: 40px;
+  font-size: var(--small);
+}
+
+.papers {
+  display: grid;
+  gap: 12px;
+}
+
+.papers > li {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--shade);
+}
+
+#editor .cover {
+  width: min(100%, 320px);
+  margin-bottom: 0;
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 14px 28px calc(14px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+
+.foot > strong {
+  flex-basis: 100%;
+}
+
+.foot > .problem {
+  flex-basis: 100%;
+}
+
+.checks + .checks {
+  margin-top: 20px;
+}
+
+.checks:first-of-type {
+  margin-top: 16px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding-block: 6px;
+  cursor: pointer;
+}
+
+.check input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--ink);
+}
+
+.check > span:first-of-type {
+  flex: 1;
+}
+
+.check.all {
+  grid-auto-flow: column;
+  border-top: 1px solid var(--line);
+  font-weight: 650;
+}
+
+/* ---------- what has just been done ---------- */
+
+#toast:not(:empty) {
+  position: fixed;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  left: 50%;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 12px 20px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 16px;
+  translate: -50%;
+}
+
+#toast button {
+  min-height: 40px;
+  color: var(--yours);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .menu .item:is(button):hover:not([aria-current='page']),
+  .pop button:hover,
+  .filter button:hover:not([aria-pressed='true']),
+  .chips label:hover:not(:has(:checked, :disabled)),
+  .time button:hover {
+    background: var(--press);
+  }
+
+  .button.light:hover {
+    background: var(--press);
+    color: var(--ink);
+  }
+
+  .desk-week > header:hover h2 button {
+    text-decoration: underline;
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 5px;
+  }
+
+  .drop:hover {
+    border-color: var(--ink);
+  }
+}
+
+@media (width <= 1180px) {
+  .desk > main {
+    padding-inline: 32px;
+  }
+
+  .desk-week > header {
+    grid-template-columns: minmax(0, 1fr) auto 190px;
+    gap: 6px 16px;
+    padding-block: 14px;
+  }
+
+  .desk-week .bar {
+    grid-area: 2 / 1 / 3 / -1;
+    height: 12px;
+  }
+
+  .desk .now {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (width <= 860px) {
+  .desk {
+    display: block;
+  }
+
+  .desk > main {
+    padding: 24px 20px 120px;
+  }
+
+  .slim {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    background: var(--paper);
+    box-shadow: 0 1px var(--line);
+  }
+
+  .slim > strong {
+    flex: 1;
+    overflow: hidden;
+    font-size: 17px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .slim .plus {
+    border-radius: 8px;
+    background: var(--ink);
+    color: var(--paper);
+  }
+
+  .menu {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(320px, 84vw);
+  }
+
+  .menu:not(:popover-open) {
+    display: none;
+  }
+
+  .menu::backdrop {
+    background: rgb(22 22 22 / 0.4);
+  }
+
+  /* The bar at the top already has it */
+  .screen-head > .button {
+    display: none;
+  }
+
+  .job,
+  .desk [id^='record-'] {
+    scroll-margin-top: 72px;
+  }
+
+  #editor header {
+    padding-left: 20px;
+  }
+
+  .fields {
+    padding-inline: 20px;
+  }
+
+  .foot {
+    padding-inline: 20px;
+  }
+
+  .foot > .quiet {
+    flex-basis: 100%;
+  }
+}
+
+@media (width <= 600px) {
+  .desk-week > header {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .pay-state {
+    grid-column: 1 / -1;
+  }
+
+  .pay-state select {
+    width: auto;
+    min-width: 200px;
+  }
+
+  .pay-state .done {
+    padding-left: 0;
+  }
+
+  /* The pencil alone: the title needs the width */
+  .tools .button > span {
+    display: none;
+  }
+
+  .tools .button {
+    width: 40px;
+    padding: 0;
+  }
+
+  .material > .heading {
+    grid-column: 2;
+  }
+
+  .shots {
+    gap: 20px 12px;
+  }
+
+  .pair-of {
+    gap: 14px;
+  }
+
+  .time button {
+    width: 40px;
+  }
+}

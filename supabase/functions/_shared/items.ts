@@ -123,6 +123,41 @@ function pictureOf(input: Fields, stored: Map<string, Stored>): Picture {
 /** By this the agent names an item it wants to replace or to take away */
 export const keyOf = (item: Item) => (item.type === 'image' ? item.id : item.type === 'file' ? item.file : item.url);
 
+type ImageItem = Item & { type: 'image' };
+
+/** A name for the marks of a new picture, which no other picture of this record has */
+function freeId(picture: Picture, taken: (id: string) => boolean) {
+  const plain = picture.name.replace(/\.[^.]*$/, '').slice(0, 100) || 'картинка';
+  let id = plain;
+  for (let next = 2; taken(id); next++) id = `${plain}-${next}`;
+  return id;
+}
+
+const captionOf = (value: unknown) => text(value ?? '', 200, 'Подпись');
+
+function linkOf(input: Fields): Item {
+  const url = text(input.url, 2000, 'Ссылка');
+  demand(/^https:\/\/\S+$/.test(url), `Ссылка должна начинаться с https://: ${url}`);
+  return { type: 'link', url, title: text(input.title ?? '', 200, 'Название ссылки') || url };
+}
+
+function fileOf(input: Fields, stored: Map<string, Stored>): Item {
+  const name = text(input.name, 200, 'Имя файла');
+  demand(name, 'У файла нет имени');
+  return { type: 'file', file: input.file as string, name, bytes: stored.get(input.file as string)!.bytes };
+}
+
+/** Every file these parts of a record speak about */
+const wantedIn = (parts: Fields[]) =>
+  new Set(parts.flatMap((one) =>
+    one.type === 'file' ? [one.file as string] : [one.type === 'image' ? one : one.picture, one.before].flatMap((side) => (side ? fileNames(side as Fields) : []))));
+
+function checked(items: Item[]) {
+  demand(items.length <= MAX_ITEMS, `В одной записи до ${MAX_ITEMS} картинок и файлов`);
+  demand(new Set(items.map(keyOf)).size === items.length, 'Такой файл или ссылка уже есть в этой записи');
+  return items;
+}
+
 /** `add` puts new items at the end or, with `replaces`, in the place of an old picture: its marks stay */
 export async function changeItems(project_id: string, old: Item[], input: { add?: unknown; remove?: unknown }): Promise<Item[]> {
   const add = (input.add ?? []) as Fields[];
@@ -130,37 +165,74 @@ export async function changeItems(project_id: string, old: Item[], input: { add?
   demand(Array.isArray(add) && Array.isArray(remove) && add.length <= MAX_NEW, `За один раз до ${MAX_NEW} новых картинок и файлов`);
   const items = old.filter((item) => !remove.includes(keyOf(item)));
   demand(items.length === old.length - new Set(remove).size, 'Не нашёл, что убрать: ключи возьми из read_records');
-
-  const wanted = add.flatMap((item) =>
-    item.type === 'image' ? [...fileNames(item), ...(item.before ? fileNames(item.before as Fields) : [])] : item.type === 'file' ? [item.file as string] : []);
-  const stored = await findStored(project_id, new Set(wanted));
+  const stored = await findStored(project_id, wantedIn(add));
 
   for (const one of add) {
-    if (one.type === 'link') {
-      const url = text(one.url, 2000, 'Ссылка');
-      demand(/^https:\/\/\S+$/.test(url), `Ссылка должна начинаться с https://: ${url}`);
-      items.push({ type: 'link', url, title: text(one.title ?? '', 200, 'Название ссылки') || url });
-    } else if (one.type === 'file') {
-      const name = text(one.name, 200, 'Имя файла');
-      demand(name, 'У файла нет имени');
-      items.push({ type: 'file', file: one.file as string, name, bytes: stored.get(one.file as string)!.bytes });
-    } else {
+    if (one.type === 'link') items.push(linkOf(one));
+    else if (one.type === 'file') items.push(fileOf(one, stored));
+    else {
       demand(one.type === 'image', 'Вид: image, file или link');
       const picture = pictureOf(one, stored);
       const place = items.findIndex((item) => item.type === 'image' && item.id === one.replaces);
       demand(one.replaces === undefined || place >= 0, `Нет картинки «${one.replaces}», которую надо заменить`);
-      const plain = picture.name.replace(/\.[^.]*$/, '').slice(0, 100) || 'картинка';
-      let id = place >= 0 ? (one.replaces as string) : plain;
-      for (let next = 2; place < 0 && items.some((item) => item.type === 'image' && item.id === id); next++) id = `${plain}-${next}`;
-      const caption = one.caption === undefined && place >= 0 ? (items[place] as Item & { caption: string }).caption : text(one.caption ?? '', 200, 'Подпись');
+      const id = place >= 0 ? (one.replaces as string) : freeId(picture, (id) => items.some((item) => item.type === 'image' && item.id === id));
+      const caption = one.caption === undefined && place >= 0 ? (items[place] as ImageItem).caption : captionOf(one.caption);
       const ready: Item = { type: 'image', id, caption, picture, ...(one.before ? { before: pictureOf(one.before as Fields, stored) } : {}) };
       if (place >= 0) items[place] = ready;
       else items.push(ready);
     }
   }
-  demand(items.length <= MAX_ITEMS, `В одной записи до ${MAX_ITEMS} картинок и файлов`);
-  demand(new Set(items.map(keyOf)).size === items.length, 'Такой файл или ссылка уже есть в этой записи');
-  return items;
+  return checked(items);
+}
+
+/**
+ * The whole list as it has to become, in its order; what is not named is taken away.
+ * `keep` is the key of an item that stays, next to it stands what changes in it. The rest are new, as in `add`
+ */
+export async function arrangeItems(project_id: string, old: Item[], list: unknown): Promise<Item[]> {
+  demand(Array.isArray(list) && list.length <= MAX_ITEMS && list.every((one) => one !== null && typeof one === 'object'), `Нужен список, до ${MAX_ITEMS} картинок и файлов`);
+  const parts = list as Fields[];
+  const known = new Map(old.map((item) => [keyOf(item), item]));
+  const isNew = (one: Fields) => one.keep === undefined || Boolean(one.picture) || Boolean(one.before);
+  demand(parts.filter(isNew).length <= MAX_NEW, `За один раз до ${MAX_NEW} новых картинок и файлов`);
+  const stored = await findStored(project_id, wantedIn(parts));
+
+  const items: Item[] = [];
+  // Also the pictures that are taken away: the client's marks on them must not move to a new picture
+  const isTaken = (id: string) => known.has(id) || items.some((item) => item.type === 'image' && item.id === id);
+  for (const one of parts) {
+    if (one.keep === undefined) {
+      if (one.type === 'link') items.push(linkOf(one));
+      else if (one.type === 'file') items.push(fileOf(one, stored));
+      else {
+        demand(one.type === 'image', 'Вид: image, file или link');
+        const picture = pictureOf(one, stored);
+        items.push({
+          type: 'image', id: freeId(picture, isTaken), caption: captionOf(one.caption), picture,
+          ...(one.before ? { before: pictureOf(one.before as Fields, stored) } : {}),
+        });
+      }
+      continue;
+    }
+    const item = known.get(one.keep as string);
+    demand(item, 'Этой картинки или файла в записи уже нет. Обновите страницу');
+    if (item.type === 'link') items.push(one.title === undefined ? item : linkOf({ url: item.url, title: one.title }));
+    else if (item.type === 'file') {
+      const name = one.name === undefined ? item.name : text(one.name, 200, 'Имя файла');
+      demand(name, 'У файла нет имени');
+      items.push({ ...item, name });
+    } else {
+      const { before, ...rest } = item;
+      const former = one.before === undefined ? before : one.before === null ? undefined : pictureOf(one.before as Fields, stored);
+      items.push({
+        ...rest,
+        ...(one.caption !== undefined && { caption: captionOf(one.caption) }),
+        ...(one.picture ? { picture: pictureOf(one.picture as Fields, stored) } : {}),
+        ...(former && { before: former }),
+      });
+    }
+  }
+  return checked(items);
 }
 
 export async function coverOf(project_id: string, file: unknown): Promise<{ file: string; size: [number, number] }> {
