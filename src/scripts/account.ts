@@ -1,5 +1,5 @@
 // Sign-in of the team with Google. Loaded only when the page is opened without a client's key.
-import { AuthClient } from '@supabase/auth-js';
+import { AuthClient, isAuthRetryableFetchError } from '@supabase/auth-js';
 
 export const SUPABASE: string = import.meta.env.PUBLIC_SUPABASE_URL ?? 'https://zytkbostxlepwrhpmgpo.supabase.co';
 // Made to be public: it opens nothing by itself, all tables are closed
@@ -17,7 +17,9 @@ const auth = new AuthClient({
 
 /** The current sign-in, renewed when it is about to end; null when nobody has signed in */
 export async function token() {
-  const { data } = await auth.getSession();
+  const { data, error } = await auth.getSession();
+  // No network is not the end of the sign-in
+  if (isAuthRetryableFetchError(error)) throw error;
   return data.session?.access_token ?? null;
 }
 

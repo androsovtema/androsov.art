@@ -310,8 +310,8 @@ const commands = {
     const uploaded = await input.files.upload(project.id);
     const people = await upsert('people', 'slug', input.people.map(({ slug, name }) => ({ slug, name })));
     const idOf = (slug) => people.find((person) => person.slug === slug).id;
-    await upsert('members', 'project_id,person_id', input.people.map(({ slug, role = 'member' }) => ({
-      project_id: project.id, person_id: idOf(slug), role,
+    await upsert('members', 'project_id,person_id', input.people.map(({ slug, role = 'member' }, position) => ({
+      project_id: project.id, person_id: idOf(slug), role, position,
     })));
     const rates = input.people.flatMap(({ slug, rates = [] }) => rates.map(({ from, amount }) => ({
       project_id: project.id, person_id: idOf(slug), from_day: from, amount,
@@ -339,14 +339,19 @@ const commands = {
     }
 
     const isEditedOnPage = ({ slug, draft }) =>
-      flag !== '--force' && known.some((old) => old.slug === slug && old.edited_at && !isDeepStrictEqual(old.draft, draft));
+      flag !== '--force' && known.some((old) =>
+        old.slug === slug && (old.deleted_at || (old.edited_at && !isDeepStrictEqual(old.draft, draft))));
     const kept = input.records.filter(isEditedOnPage);
     await upsert('records', 'project_id,slug', input.records.filter((record) => !kept.includes(record)).map(({ person, ...record }) => ({
       ...record, project_id: project.id, person_id: idOf(person), updated_at: new Date().toISOString(), deleted_at: null, edited_at: null,
       ...BY_SCRIPT,
     })));
     for (const { slug, draft } of kept) {
-      const old = known.find((record) => record.slug === slug).draft;
+      const { draft: old, deleted_at } = known.find((record) => record.slug === slug);
+      if (deleted_at) {
+        console.log(`«${slug}» убрали на странице, не возвращаю. Вернуть можно там же, в «Истории»`);
+        continue;
+      }
       const fields = Object.keys({ ...old, ...draft }).filter((name) => !isDeepStrictEqual(old[name], draft[name]));
       console.log(`«${slug}» правили на странице, не трогаю. Отличается: ${fields.join(', ')}`);
     }
@@ -512,6 +517,11 @@ const commands = {
     // The account stays with the email it was created for, so a new email needs a new account
     check(!person.user_id || person.email === address, `${person.name} уже входит с почтой ${person.email}. Сначала uninvite ${slug}`);
     await patch('people', { id: `eq.${person.id}` }, { email: address });
+    // An account made before the invitation belongs to nobody and would be refused for ever: the next sign-in makes a new one
+    const { users } = await api('/auth/v1/admin/users?per_page=1000');
+    for (const { id } of users.filter((user) => user.email === address && user.id !== person.user_id)) {
+      await api(`/auth/v1/admin/users/${id}`, { method: 'DELETE' });
+    }
     console.log(`${person.name} может войти с почтой ${address}`);
   },
 

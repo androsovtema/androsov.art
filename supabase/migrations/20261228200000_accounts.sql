@@ -29,6 +29,10 @@ revoke execute on function public.link_account() from public, anon, authenticate
 create trigger link_account after insert on auth.users
 for each row execute function public.link_account();
 
+-- The order of the team, as in project.json: several people may be owners
+alter table public.members add column position integer not null default 0;
+update public.members set position = 1 where role = 'member';
+
 -- A comment comes either from a link or from a signed-in person of the team
 alter table public.record_comments
   alter column link_id drop not null,
@@ -40,7 +44,9 @@ create index record_comments_person on public.record_comments (person_id, create
 -- Both are empty when the local script did it.
 alter table public.records
   add column changed_by uuid references public.people (id) on delete restrict,
-  add column changed_via text check (char_length(changed_via) between 1 and 100);
+  add column changed_via text check (char_length(changed_via) between 1 and 100),
+  -- Otherwise a removed work would come back straight to the client
+  add constraint records_removed check (deleted_at is null or live is null);
 
 create table public.journal (
   id bigint generated always as identity primary key,
@@ -52,6 +58,9 @@ create table public.journal (
   -- The version that was replaced: the draft, or for publish and hide what the client was reading.
   -- Files are named by their content and stay in place, so the old text brings its files back
   before jsonb check (jsonb_typeof(before) = 'object'),
+  -- Whose work it was then and in which week: the script may move a draft, and the old text does not fit the new place
+  was_person uuid,
+  was_week date,
   -- What it was about when it is not a record: the week and the status of a payment
   detail text check (char_length(detail) between 1 and 200),
   created_at timestamptz not null default now()
@@ -82,8 +91,8 @@ begin
   else
     return new;
   end if;
-  insert into public.journal (project_id, record_id, person_id, via, action, before)
-  values (new.project_id, new.id, new.changed_by, new.changed_via, what, old_text);
+  insert into public.journal (project_id, record_id, person_id, via, action, before, was_person, was_week)
+  values (new.project_id, new.id, new.changed_by, new.changed_via, what, old_text, old.person_id, old.week);
   return new;
 end $$;
 revoke execute on function public.keep_history() from public, anon, authenticated, service_role;

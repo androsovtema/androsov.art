@@ -93,11 +93,19 @@ interface Comment {
   /** written by the team, not by the client */
   team: boolean;
 }
+/** What one person of the team did in a week; no sum when the time was changed after the payment */
+interface Part {
+  name: string;
+  hours: number;
+  amount: number | null;
+}
 interface Payment {
   status: 'not_ready' | 'ready' | 'paid';
   /** the client gets the sum only while there is something to pay */
   amount: number | null;
   hours: number | null;
+  /** the team only */
+  parts?: Part[];
   paid_by: string | null;
   paid_at: string | null;
 }
@@ -130,7 +138,18 @@ interface Shot {
 const root = document.querySelector<HTMLElement>('#project')!;
 const viewer = document.querySelector<HTMLDialogElement>('#viewer')!;
 const remarks = document.querySelector<HTMLDialogElement>('#remarks')!;
-const place = decodeURIComponent(location.hash.slice(1));
+/** What stands after # : a key or the name of a project */
+function readPlace() {
+  // On the way back from Google the part after # is written by Supabase Auth
+  if (/[?&](error|code)=/.test(location.search)) return '';
+  const place = location.hash.slice(1);
+  try {
+    return decodeURIComponent(place);
+  } catch {
+    return place;
+  }
+}
+const place = readPlace();
 /** A key is longer than any name of a project, also when it was copied without its end */
 const key = place.length > 40 ? place : null;
 /** Opened without a key: the sign-in, the person's projects and which of them is on the screen */
@@ -938,7 +957,7 @@ function controlsView(record: AnyRecord) {
 function weekControls(week: Week, records: EntryRecord[]) {
   const { payment } = week;
   const waiting = records.filter((record) => record.draft && record.mine);
-  const own = data.owner ? '' : 'Ваша часть ';
+  const partOf = ({ name, hours, amount }: Part) => [name, formatHours(hours), amount !== null && formatMoney(amount)].filter(Boolean).join(' ');
   const setPayment = (status: 'ready' | 'not_ready') => () => manage('pay', { week: week.from, status, shown: payment?.status });
   const takeBack = async () => {
     if (confirm('Снять отметку «Оплачено»? Клиент снова увидит неделю к оплате')) await setPayment('ready')();
@@ -946,7 +965,8 @@ function weekControls(week: Week, records: EntryRecord[]) {
   return el(
     'div',
     { className: 'week-pay' },
-    payment && payment.amount !== null && el('p', {}, own, [formatMoney(payment.amount), payment.hours !== null && formatHours(payment.hours)].filter(Boolean).join(', ')),
+    payment && payment.amount !== null && el('p', {}, [formatMoney(payment.amount), payment.hours !== null && formatHours(payment.hours)].filter(Boolean).join(', ')),
+    payment?.parts && payment.parts.length > 1 && el('p', { className: 'quiet' }, payment.parts.map(partOf).join(', ')),
     waiting.length > 0 && actionButton(`${data.owner ? 'Показать неделю клиенту' : 'Показать мои работы клиенту'} (${waiting.length})`, () => publish(waiting), 'button strong'),
     data.owner && payment?.status === 'not_ready' && actionButton('Готово к оплате', setPayment('ready')),
     data.owner && payment?.status === 'ready' && actionButton('Ещё не готово к оплате', setPayment('not_ready')),
@@ -1036,9 +1056,11 @@ function openHistory() {
     // What was done with one press goes in one line
     const groups = [...Map.groupBy(steps, ({ action, at }) => `${action} ${at}`).values()];
     const rows = groups.map((group) => {
-      const [{ id, action, at, person, via, restorable }] = group as [Step];
+      const [{ action, at, person, via }] = group as [Step];
       const about = aboutOf(group);
-      const restore = async () => {
+      const own = ['save', 'publish', 'remove'].includes(action) ? group.filter(({ restorable }) => restorable) : [];
+      const word = action === 'remove' ? 'Вернуть' : 'Вернуть прежний вариант';
+      const restore = ({ id }: Step) => async () => {
         await manage('restore', { step: id });
         remarks.close();
       };
@@ -1047,8 +1069,14 @@ function openHistory() {
         {},
         el('p', {}, el('b', {}, STEPS[action] ?? action), about && `: ${about}`),
         el('p', { className: 'quiet' }, [person ?? 'С компьютера Артёма', momentFormat.format(new Date(at)), via && `через ${via}`].filter(Boolean).join(', ')),
-        group.length === 1 && restorable && ['save', 'publish', 'remove'].includes(action) &&
-        actionButton(action === 'remove' ? 'Вернуть' : 'Вернуть прежний вариант', restore, 'link'),
+        group.length === 1
+          ? own[0] && actionButton(word, restore(own[0]), 'link')
+          : own.length > 0 && el(
+            'details',
+            {},
+            el('summary', {}, word),
+            ...own.map((step) => el('p', {}, actionButton(`«${step.title}»`, restore(step), 'link'))),
+          ),
       );
     });
     body.replaceChildren(rows.length ? el('ul', { className: 'history' }, ...rows) : el('p', {}, 'Изменений пока нет'));
@@ -1250,7 +1278,7 @@ function asksView(tasks: TaskRecord[]) {
           el(
             'li',
             {},
-            el('p', { className: 'ask' }, data.manage && !data.owner ? `Оплатить неделю, ваша часть ${formatMoney(week.payment!.amount!)}` : `Оплатить ${formatMoney(week.payment!.amount!)}`),
+            el('p', { className: 'ask' }, `Оплатить ${formatMoney(week.payment!.amount!)}`),
             el('p', {}, `Неделя ${formatWeek(week.from)}${data.manage ? `, ${formatHours(week.payment!.hours!)}` : ''}`),
             !data.manage && payButton(week),
           )),

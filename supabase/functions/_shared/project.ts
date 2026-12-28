@@ -66,7 +66,7 @@ export interface Access {
   manage: boolean;
   /** null when a person has signed in */
   link: string | null;
-  /** who of the team acts; null for clients. The team's own link acts as the owner */
+  /** who of the team acts; null for clients. The team's own link acts as the first of them */
   person: Person | null;
   /** the name of the agent when it is not the person's own hand */
   via: string | null;
@@ -119,9 +119,9 @@ const MEMBER = 'role, people!inner(id, name)';
 type MemberRow = { role: Person['role']; people: { id: string; name: string } };
 const personOf = ({ role, people }: MemberRow): Person => ({ ...people, role });
 
-/** The owner goes first */
+/** In the order of project.json */
 async function findTeam(project_id: string) {
-  const rows = must(await db.from('members').select(MEMBER).eq('project_id', project_id).order('role', { ascending: false }));
+  const rows = must(await db.from('members').select(MEMBER).eq('project_id', project_id).order('position'));
   return (rows as unknown as MemberRow[]).map(personOf);
 }
 
@@ -189,12 +189,9 @@ export async function accessOf(person: { id: string; name: string }, slug: unkno
 
 const seesDrafts = (access: Access) => access.preview || access.manage;
 const isOwner = (access: Access) => access.person?.role === 'owner';
-/** Everybody changes their own works; tasks and materials are common; the owner changes everything */
+/** An owner changes everything, a member their own works and what is common: tasks and materials */
 const mayChange = (access: Access, row: Pick<Row, 'kind' | 'person_id'>) =>
   access.manage && (isOwner(access) || row.kind !== 'entry' || row.person_id === access.person?.id);
-/** A member does not learn how long the others worked and what they earned */
-const knowsTime = (access: Access, row: Pick<Row, 'person_id'>) =>
-  !access.person || isOwner(access) || row.person_id === access.person.id;
 /** Goes into every change of a record: the database writes the history from it */
 const authorOf = (access: Access) => ({ changed_by: access.person?.id ?? null, changed_via: access.via });
 
@@ -239,6 +236,8 @@ async function signFiles(access: Access, rows: Row[]) {
   return Object.fromEntries(signed.map((entry, index) => [files[index], entry.signedUrl]));
 }
 
+const round = (hours: number) => Math.round(hours * 100) / 100;
+
 /** Money for a week, or null while some rate is not set */
 function weekAmount(access: Access, rows: Row[], rates: Rate[]) {
   let cents = 0;
@@ -279,18 +278,15 @@ const COMMENT_ROW = `${COMMENT_FIELDS}, person_id, project_links(manage)`;
 // deno-lint-ignore no-explicit-any
 const commentOf = ({ project_links, person_id, records: _, ...comment }: any) => ({ ...comment, team: Boolean(person_id ?? project_links?.manage) });
 
-/** The hours that count for this reader */
-const hoursFor = (access: Access, row: Row) => (knowsTime(access, row) ? contentOf(access, row).hours ?? 0 : 0);
-
 /** The time spent is shown to the team only; the client gets how the week was divided */
 function forReader(access: Access, row: Row, weekHours: number) {
-  const { hours: _, note, ...rest } = contentOf(access, row);
+  const { hours = 0, note, ...rest } = contentOf(access, row);
   // The note of a material is its caption, the note of a work is about its time
   if (row.kind !== 'entry') return { ...rest, note };
   return {
     ...rest,
-    share: weekHours ? Math.round((hoursFor(access, row) / weekHours) * 1000) / 1000 : 0,
-    ...(access.manage && knowsTime(access, row) && { hours: hoursFor(access, row), note }),
+    share: weekHours ? Math.round((hours / weekHours) * 1000) / 1000 : 0,
+    ...(access.manage && { hours, note }),
   };
 }
 
@@ -323,9 +319,8 @@ async function open(access: Access): Promise<Result> {
     signFiles(access, rows.filter(isFirstScreen)),
   ]);
   const visible = new Set(rows.map((row) => row.id));
-  const hoursIn = (week: string | null) =>
-    rows.reduce((sum, row) => sum + (row.week === week ? hoursFor(access, row) : 0), 0);
-  const weekHours = new Map(weeks.map((week) => [week, hoursIn(week)]));
+  const hoursIn = (some: Row[]) => some.reduce((sum, row) => sum + (contentOf(access, row).hours ?? 0), 0);
+  const weekHours = new Map(weeks.map((week) => [week, hoursIn(rows.filter((row) => row.week === week))]));
 
   return {
     status: 200,
@@ -342,18 +337,21 @@ async function open(access: Access): Promise<Result> {
         const own = rows.filter((row) => row.week === week);
         const earned = weekAmount(access, own, rates);
         const status = statusOf(week, payment, unfinished, earned);
-        const isMember = access.person !== null && !isOwner(access);
-        // The client meets a sum only where there is something to pay, a member meets only their own part
-        const showsMoney = access.manage || (status === 'ready' && !isMember);
-        const amount = isMember
-          ? weekAmount(access, own.filter((row) => knowsTime(access, row)), rates)
-          : status === 'paid' ? Number(payment!.amount) : earned;
+        const amount = status === 'paid' ? Number(payment!.amount) : earned;
+        // The client meets a sum only where there is something to pay
+        const showsMoney = access.manage || status === 'ready';
+        const partOf = ({ id, name }: Person) => {
+          const theirs = own.filter((row) => row.person_id === id);
+          // The time was changed after the payment: how that sum was divided is no longer known
+          return { name, hours: round(hoursIn(theirs)), amount: amount === earned ? weekAmount(access, theirs, rates) : null };
+        };
         return {
           from: week,
           payment: {
             status,
             amount: showsMoney ? amount : null,
-            hours: access.manage ? Math.round(weekHours.get(week)! * 100) / 100 : null,
+            hours: access.manage ? round(weekHours.get(week)!) : null,
+            ...(access.manage && { parts: team.map(partOf).filter(({ hours }) => hours) }),
             paid_by: payment?.paid_by ?? null,
             paid_at: payment?.paid_at ?? null,
           },
@@ -507,13 +505,13 @@ async function findOwn(access: Access, id: unknown): Promise<Row | Result> {
 }
 const isRefusal = (answer: Row | Result): answer is Result => typeof (answer as Result).status === 'number';
 
-/** Changes one record; the history gets the name of who did it */
-async function change(access: Access, id: string, columns: Record<string, unknown>) {
-  must(
-    await db.from('records')
-      .update({ ...columns, ...authorOf(access), updated_at: new Date().toISOString() })
-      .eq('project_id', access.project_id).eq('id', id).select('id'),
-  );
+/** Changes one record; the history gets the name of who did it. `hidden`: only if the client does not see it */
+async function change(access: Access, id: string, columns: Record<string, unknown>, { hidden = false } = {}) {
+  let query = db.from('records')
+    .update({ ...columns, ...authorOf(access), updated_at: new Date().toISOString() })
+    .eq('project_id', access.project_id).eq('id', id);
+  if (hidden) query = query.is('live', null);
+  return must(await query.select('id')).length > 0;
 }
 
 const TASK_STATUSES = ['doing', 'next', 'waiting', 'paused', 'done'];
@@ -575,9 +573,9 @@ async function hide(access: Access, input: Input): Promise<Result> {
 async function remove(access: Access, input: Input): Promise<Result> {
   const row = await findOwn(access, input.record);
   if (isRefusal(row)) return row;
-  if (row.live) return CHANGED;
-  await change(access, row.id, { deleted_at: new Date().toISOString() });
-  return open(access);
+  // Somebody may be showing it to the client at this very moment
+  const removed = await change(access, row.id, { deleted_at: new Date().toISOString() }, { hidden: true });
+  return removed ? open(access) : CHANGED;
 }
 
 interface Step {
@@ -586,27 +584,31 @@ interface Step {
   via: string | null;
   detail: string | null;
   created_at: string;
-  before: { title?: string } | null;
+  /** the title of the replaced version, null when there was none */
+  old_title: string | null;
+  was_person: string | null;
+  was_week: string | null;
   people: { name: string } | null;
-  records: Pick<Row, 'id' | 'kind' | 'person_id'> & { title: string | null } | null;
+  records: Pick<Row, 'id' | 'kind' | 'person_id' | 'week'> & { title: string | null } | null;
 }
-const STEP = 'id, action, via, detail, created_at, before, people(name), records(id, kind, person_id, title:draft->>title)';
+const STEP = 'id, action, via, detail, created_at, was_person, was_week, old_title:before->>title, people(name), records(id, kind, person_id, week, title:draft->>title)';
+const fits = ({ old_title, was_person, was_week, records }: Step) =>
+  old_title !== null && records !== null && records.person_id === was_person && records.week === was_week;
 const sinceKept = () => new Date(Date.now() - KEEP_DAYS * DAY_MS).toISOString();
 
 async function history(access: Access): Promise<Result> {
   const steps = must(
     await db.from('journal').select(STEP).eq('project_id', access.project_id).gte('created_at', sinceKept())
-      .order('id', { ascending: false }).limit(200),
+      .order('id', { ascending: false }).limit(1000),
   ) as unknown as Step[];
   return {
     status: 200,
     body: {
-      steps: steps.map(({ id, action, via, detail, created_at, before, people, records }) => ({
-        id, action, via, detail, at: created_at,
-        person: people?.name ?? null,
-        title: before?.title ?? records?.title ?? null,
-        // The old text itself stays here: it carries the time of other people's work
-        restorable: before !== null && records !== null && mayChange(access, records),
+      steps: steps.map((step) => ({
+        id: step.id, action: step.action, via: step.via, detail: step.detail, at: step.created_at,
+        person: step.people?.name ?? null,
+        title: step.old_title ?? step.records?.title ?? null,
+        restorable: fits(step) && mayChange(access, step.records!),
       })),
     },
   };
@@ -615,12 +617,13 @@ async function history(access: Access): Promise<Result> {
 /** Brings back the version that was replaced, as a draft: the client sees it only after `publish` */
 async function restore(access: Access, input: Input): Promise<Result> {
   if (typeof input.step !== 'number' || !Number.isSafeInteger(input.step)) return NOT_FOUND;
-  const { data, error } = await db.from('journal').select(STEP)
+  const { data, error } = await db.from('journal').select(`${STEP}, before`)
     .eq('project_id', access.project_id).eq('id', input.step).gte('created_at', sinceKept()).maybeSingle();
   if (error) throw error;
-  const step = data as unknown as Step | null;
+  const step = data as unknown as Step & { before: Content | null } | null;
   if (!step?.records || !step.before) return NOT_FOUND;
   if (!mayChange(access, step.records)) return FORBIDDEN;
+  if (!fits(step)) return CHANGED;
   await change(access, step.records.id, { draft: step.before, deleted_at: null, edited_at: new Date().toISOString() });
   return open(access);
 }
