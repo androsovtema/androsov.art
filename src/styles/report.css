@@ -1,0 +1,493 @@
+/* Client report page, on top of global.css. Everything here is built by scripts/report.ts */
+
+body {
+  max-width: 110em;
+  padding: 7em 4em;
+}
+
+.locked {
+  overflow: hidden;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+h1,
+h2,
+h3 {
+  font-size: 1em;
+  font-weight: 400;
+}
+
+.quiet {
+  color: var(--theme-sub-text);
+}
+
+#report > header {
+  margin-bottom: 5em;
+}
+
+/* Buttons read like the links of the homepage */
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.add,
+.form button,
+#report > button {
+  text-decoration: underline;
+  text-decoration-color: var(--theme-link-underline);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+button:focus-visible,
+summary:focus-visible,
+.comment:focus-visible {
+  outline: 2px solid var(--theme-text);
+  outline-offset: 3px;
+}
+
+/* Weeks */
+
+.week {
+  margin-bottom: 1.667em;
+}
+
+.week[open] {
+  margin-bottom: 7em;
+}
+
+summary {
+  display: flex;
+  gap: 2ch;
+  width: fit-content;
+  list-style: none;
+  cursor: pointer;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+
+summary::before {
+  content: '[+]';
+  color: var(--theme-sub-text);
+}
+
+[open] > summary::before {
+  content: '[−]';
+}
+
+section {
+  display: grid;
+  grid-template-columns: 26em minmax(0, 1fr);
+  gap: 2em 5em;
+  align-items: start;
+  margin-top: 5em;
+}
+
+.about > * + * {
+  margin-top: 0.834em;
+}
+
+.about > h3 + .quiet {
+  margin-top: 0;
+}
+
+.comments:empty {
+  display: none;
+}
+
+/* Pictures. They sit above the page grain, so the client sees true colours */
+
+.gallery {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2.5em;
+}
+
+figure {
+  min-width: 0;
+}
+
+.thumb {
+  position: relative;
+  display: block;
+  aspect-ratio: var(--w) / var(--h);
+  /* equal area rather than equal height, so wide and tall pictures weigh the same */
+  width: min(100%, calc(19em * sqrt(var(--w) / var(--h))));
+  background: var(--color-sky-medium);
+}
+
+.gallery > figure {
+  width: calc(19em * sqrt(1.4));
+}
+
+.thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+figcaption,
+.compare > p {
+  margin-top: 0.4em;
+}
+
+.series {
+  gap: 2em 2.5em;
+}
+
+.post {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1em 2px;
+}
+
+.series .thumb {
+  width: 9.5em;
+}
+
+.compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 2px;
+  width: min(100%, 44em);
+}
+
+.compare .thumb {
+  width: 100%;
+}
+
+.compare > p {
+  grid-column: 1 / -1;
+}
+
+/* Marks: square, like the dots the mountain is drawn with */
+
+.dot,
+.mark {
+  position: absolute;
+  background: var(--theme-text);
+  color: var(--theme-bg);
+  box-shadow: 0 0 0 1px var(--theme-bg);
+  translate: -50% -50%;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+}
+
+.dot.done {
+  background: var(--color-sky-medium);
+  box-shadow: 0 0 0 1px var(--theme-text);
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.mark.done {
+  background: var(--color-sky-medium);
+  color: var(--theme-text);
+  box-shadow: 0 0 0 1px var(--theme-text);
+}
+
+.mark.draft {
+  background: var(--theme-bg);
+  color: var(--theme-text);
+  box-shadow: 0 0 0 2px var(--theme-text);
+  pointer-events: none;
+}
+
+.mark.lit {
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--theme-bg), 0 0 0 5px var(--theme-text);
+}
+
+/* Comments */
+
+.comments {
+  display: grid;
+  gap: 1.25em;
+  padding: 0;
+  list-style: none;
+}
+
+.comment {
+  display: flex;
+  gap: 1.5ch;
+}
+
+.comment > .mark {
+  position: static;
+  flex: none;
+  box-shadow: none;
+  translate: none;
+}
+
+.comment.done > .mark {
+  background: var(--color-sky-medium);
+  color: var(--theme-text);
+  box-shadow: inset 0 0 0 1px var(--theme-text);
+}
+
+.comment > div {
+  min-width: 0;
+}
+
+.body {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.status {
+  margin-left: 1ch;
+  padding: 0 0.5ch;
+  background: var(--color-sky-medium);
+  color: var(--theme-text);
+}
+
+.form {
+  display: grid;
+  gap: 0.834em;
+}
+
+.form label {
+  display: grid;
+  gap: 0.25em;
+  color: var(--theme-sub-text);
+}
+
+.form input,
+.form textarea {
+  width: 100%;
+  padding: 0.5em 0.75em;
+  border: 1px solid var(--theme-sub-text);
+  border-radius: 0;
+  background: #f5f9ff;
+  color: var(--theme-text);
+  font: inherit;
+  resize: vertical;
+}
+
+.form input:focus-visible,
+.form textarea:focus-visible {
+  outline: 1px solid var(--theme-text);
+  border-color: var(--theme-text);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 2ch;
+}
+
+.form .main {
+  padding: 0.5em 1.25em;
+  background: var(--theme-text);
+  color: var(--theme-bg);
+  text-decoration: none;
+}
+
+.problem:empty {
+  display: none;
+}
+
+/* Viewer */
+
+#viewer {
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: var(--theme-bg);
+  color: var(--theme-text);
+}
+
+#viewer[open] {
+  display: grid;
+  grid-template: 'top top' auto 'stage side' minmax(0, 1fr) / minmax(0, 1fr) 30em;
+}
+
+#viewer > header {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: 3ch;
+  padding: 1.5em 2em;
+}
+
+#viewer > header .actions {
+  margin-left: auto;
+}
+
+#viewer > header button {
+  padding: 0.5em;
+  margin: -0.5em;
+}
+
+.versions {
+  display: flex;
+  gap: 2.5ch;
+}
+
+.versions [aria-pressed='true'] {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.versions [aria-pressed='false'] {
+  color: var(--theme-sub-text);
+}
+
+.stage {
+  --room: calc(100dvh - 8em);
+
+  grid-area: stage;
+  display: grid;
+  place-items: center;
+  padding: 0 2em 2em;
+}
+
+.frame {
+  position: relative;
+  aspect-ratio: var(--w) / var(--h);
+  width: min(100%, var(--w) * 1px, var(--room) * var(--w) / var(--h));
+  background: var(--color-sky-medium);
+}
+
+.surface {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+.surface img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#viewer > aside {
+  grid-area: side;
+  overflow-y: auto;
+  padding: 0 2em 2em 1em;
+}
+
+#viewer > aside > * + * {
+  margin-top: 1.5em;
+}
+
+#viewer > aside > p + .quiet {
+  margin-top: 0;
+}
+
+#viewer > aside > p + p.quiet:last-of-type {
+  margin-top: 1.5em;
+}
+
+@media (width <= 900px) {
+  body {
+    padding: 5em 2em;
+  }
+
+  #report > header {
+    margin-bottom: 3em;
+  }
+
+  section {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 3em;
+  }
+
+  #viewer[open] {
+    display: block;
+    overflow-y: auto;
+  }
+
+  #viewer > header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--theme-bg);
+    padding: 1em;
+  }
+
+  .stage {
+    --room: 62dvh;
+
+    padding: 0;
+  }
+
+  #viewer > aside {
+    padding: 1.5em 1em 4em;
+  }
+}
+
+@media (width <= 480px) {
+  body {
+    padding: 3em 1em;
+  }
+
+  .gallery > figure,
+  .gallery > figure .thumb {
+    width: 100%;
+  }
+
+  .series .thumb {
+    width: calc((100vw - 2em - 4px) / 3);
+  }
+}
+
+/* Touch screens: larger targets, and no zoom when a field gets focus */
+@media (pointer: coarse) {
+  .form input,
+  .form textarea {
+    font-size: 16px;
+  }
+
+  #viewer > header button {
+    padding: 0.9em 0.7em;
+    margin: -0.9em -0.4em;
+  }
+
+  .add,
+  .form button,
+  summary {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .mark::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+}

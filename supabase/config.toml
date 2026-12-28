@@ -1,0 +1,5 @@
+project_id = "androsov-art"
+
+# The function checks the key from the link itself
+[functions.report]
+verify_jwt = false
