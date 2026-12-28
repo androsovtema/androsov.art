@@ -1111,6 +1111,8 @@ function draw() {
     drawMap();
   }, { rootMargin: '-30% 0px -69% 0px' });
   for (const { node } of parts) observer.observe(node);
+
+  addEventListener('scroll', () => map.classList.toggle('stuck', scrollY > 0 && map.getBoundingClientRect().top <= 0), { passive: true });
 }
 
 async function start() {

@@ -279,7 +279,11 @@ nav {
   gap: 16px;
   padding-block: 6px;
   background: var(--paper);
-  border-bottom: 1px solid var(--line);
+}
+
+/* The edge is needed only when the page goes under the menu */
+nav.stuck {
+  box-shadow: 0 1px var(--line);
 }
 
 nav ul {
@@ -364,7 +368,7 @@ nav .count {
 }
 
 .asks ul {
-  margin-top: 20px;
+  margin-top: 8px;
 }
 
 .asks li {
@@ -372,6 +376,10 @@ nav .count {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 24px;
   padding-block: 16px;
+}
+
+/* Lines stand only between rows of the same kind; a heading and space separate everything else */
+.asks li + li {
   border-top: 1.5px solid rgb(22 22 22 / 0.18);
 }
 
@@ -413,15 +421,18 @@ nav .count {
 }
 
 .tasks + .tasks > ul {
-  margin-top: 12px;
+  margin-top: 0;
 }
 
 .tasks ul {
-  margin-top: 20px;
+  margin-top: 8px;
 }
 
 .tasks li {
   padding-block: 16px;
+}
+
+.tasks li + li {
   border-top: 1.5px solid var(--line);
 }
 
@@ -451,6 +462,10 @@ nav .count {
     grid-template-columns: 1fr 1fr;
     column-gap: 56px;
   }
+
+  .now:has(> .empty) .tasks li:nth-child(2) {
+    border-top: 0;
+  }
 }
 
 /* ---------- done: weeks ---------- */
@@ -459,7 +474,7 @@ nav .count {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 28px;
-  margin-bottom: 28px;
+  margin-bottom: 12px;
 }
 
 .legend .quiet {
@@ -467,12 +482,8 @@ nav .count {
   font-size: inherit;
 }
 
-.week {
+.week + .week {
   border-top: 1.5px solid var(--line);
-}
-
-.week:last-child {
-  border-bottom: 1.5px solid var(--line);
 }
 
 .week > h3:empty {
@@ -906,13 +917,16 @@ figcaption {
   align-items: baseline;
   gap: 16px;
   padding-block: 9px;
-  border-top: 1px solid var(--line);
   font-size: 16px;
+}
+
+.file + .file {
+  border-top: 1px solid var(--line);
 }
 
 .material > .quiet + .file,
 .work > :not(.file) + .file {
-  margin-top: 14px;
+  margin-top: 6px;
 }
 
 .file .quiet {
@@ -1100,7 +1114,7 @@ figcaption {
   margin-right: -10px;
 }
 
-#remarks li {
+#remarks li + li {
   border-top: 1px solid var(--line);
 }
 
