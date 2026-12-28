@@ -12,22 +12,17 @@
   --color-sky-medium: #d4e1f3;
   --color-sky-gray: #526077;
   --color-sky-ink: #142033;
-  --color-klein: #0a2675;
-  --color-klein-medium: #163488;
-  --color-klein-light: #1f3fa3;
-  --color-klein-gray: #9da6b7;
-  --color-klein-white: #ddd8cc;
 }
 
 :root {
-  --theme-bg: light-dark(var(--color-sky), var(--color-klein));
-  --theme-text: light-dark(var(--color-sky-ink), var(--color-klein-white));
-  --theme-sub-text: light-dark(var(--color-sky-gray), var(--color-klein-gray));
+  --theme-bg: var(--color-sky);
+  --theme-text: var(--color-sky-ink);
+  --theme-sub-text: var(--color-sky-gray);
   --theme-link-underline: var(--theme-sub-text);
   --theme-grain-blend: multiply;
   --theme-grain-opacity: 0.2;
 
-  color-scheme: light dark;
+  color-scheme: light;
   color: var(--theme-text);
 
   font-family: "IBM Plex Mono", monospace;
@@ -39,16 +34,8 @@
   text-wrap-style: pretty;
 }
 
-/* Blend modes and opacity can't go through light-dark() */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --theme-grain-blend: soft-light;
-    --theme-grain-opacity: 0.5;
-  }
-}
-
 ::selection {
-  background-color: light-dark(var(--color-sky-medium), var(--color-klein-light));
+  background-color: var(--color-sky-medium);
 }
 
 * {

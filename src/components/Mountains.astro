@@ -1,16 +1,14 @@
 ---
 interface Props {
   src: string;
-  /** dots: dithered pixels, symbols: the same picture typed with characters */
-  mode?: 'dots' | 'symbols';
   /** horizontal point (0..1) kept in view when the picture is cropped on narrow screens */
   focus?: number;
 }
 
-const { src, mode = 'dots', focus = 0.5 } = Astro.props;
+const { src, focus = 0.5 } = Astro.props;
 ---
 
-<div class="mountains" data-src={src} data-mode={mode} data-focus={focus} aria-hidden="true">
+<div class="mountains" data-src={src} data-focus={focus} aria-hidden="true">
   <canvas></canvas>
   <noscript><img src={src} alt="" /></noscript>
 </div>
@@ -22,7 +20,7 @@ const { src, mode = 'dots', focus = 0.5 } = Astro.props;
     z-index: -1;
     overflow: hidden;
     pointer-events: none;
-    color: light-dark(#526077, #9fb0e0);
+    color: var(--color-sky-gray);
   }
 
   canvas {
@@ -45,35 +43,27 @@ const { src, mode = 'dots', focus = 0.5 } = Astro.props;
 
 <script>
   const DOT = 2; // css px per dithered pixel
-  const CELL = { w: 6, h: 10 }; // css px per character
-  const RAMP = ' .:-=+*#%@';
   const NEIGHBORS = [[1, 0], [2, 0], [-1, 1], [0, 1], [1, 1], [0, 2]] as const;
 
   const root = document.querySelector<HTMLElement>('.mountains')!;
   const canvas = root.querySelector('canvas')!;
-  const symbols = root.dataset.mode === 'symbols';
   const focus = Number(root.dataset.focus);
-  const dark = matchMedia('(prefers-color-scheme: dark)');
 
   // createImageBitmap, unlike Image.decode(), does not wait for the tab to be painted
-  const [picture] = await Promise.all([
-    fetch(root.dataset.src!).then((response) => response.blob()).then((blob) => createImageBitmap(blob)),
-    document.fonts.load(`${CELL.h}px "IBM Plex Mono"`),
-  ]);
+  const response = await fetch(root.dataset.src!);
+  const picture = await createImageBitmap(await response.blob());
 
   /** Draws the picture onto a cols x rows grid and returns how much ink each cell needs, 0..1 */
-  function inkAmounts(cols: number, rows: number, cellW: number, cellH: number) {
-    const width = cols * cellW;
-    const height = rows * cellH;
+  function inkAmounts(cols: number, rows: number) {
     const ratio = picture.width / picture.height;
     // fill the width, but stay tall enough on phones, where the sides are cropped instead
-    const drawH = Math.max(width / ratio, height);
+    const drawH = Math.max(cols / ratio, rows);
     const drawW = drawH * ratio;
-    const x = Math.min(0, Math.max(width - drawW, width / 2 - drawW * focus));
+    const x = Math.min(0, Math.max(cols - drawW, cols / 2 - drawW * focus));
 
     const grid = new OffscreenCanvas(cols, rows).getContext('2d', { willReadFrequently: true })!;
     grid.imageSmoothingQuality = 'high';
-    grid.drawImage(picture, x / cellW, 0, drawW / cellW, drawH / cellH);
+    grid.drawImage(picture, x, 0, drawW, drawH);
     const { data } = grid.getImageData(0, 0, cols, rows);
 
     const tones: number[] = [];
@@ -86,13 +76,13 @@ const { src, mode = 'dots', focus = 0.5 } = Astro.props;
     for (let i = 0; i < ink.length; i++) {
       if (data[i * 4 + 3]! < 128) continue;
       const tone = Math.min(1, Math.max(0, (data[i * 4]! - low) / Math.max(high - low, 1)));
-      ink[i] = dark.matches ? 0.06 + 0.8 * tone ** 1.2 : 0.08 + 0.85 * (1 - tone) ** 1.1;
+      ink[i] = 0.08 + 0.85 * (1 - tone) ** 1.1;
     }
     return ink;
   }
 
   function drawDots(cols: number, rows: number) {
-    const ink = inkAmounts(cols, rows, DOT, DOT);
+    const ink = inkAmounts(cols, rows);
     const inside = Uint8Array.from(ink, (value) => (value > 0 ? 1 : 0));
     canvas.width = cols;
     canvas.height = rows;
@@ -122,40 +112,16 @@ const { src, mode = 'dots', focus = 0.5 } = Astro.props;
     context.putImageData(image, 0, 0);
   }
 
-  function drawSymbols(cols: number, rows: number) {
-    const ink = inkAmounts(cols, rows, CELL.w, CELL.h);
-    const scale = Math.max(1, devicePixelRatio);
-    canvas.width = cols * CELL.w * scale;
-    canvas.height = rows * CELL.h * scale;
-    canvas.style.width = `${cols * CELL.w}px`;
-    canvas.style.height = `${rows * CELL.h}px`;
-    const context = canvas.getContext('2d')!;
-    context.scale(scale, scale);
-    context.font = `${CELL.h}px "IBM Plex Mono", monospace`;
-    context.textBaseline = 'top';
-    context.fillStyle = getComputedStyle(root).color;
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const amount = ink[y * cols + x]!;
-        if (!amount) continue;
-        const char = RAMP[Math.min(RAMP.length - 1, 1 + Math.floor(amount * (RAMP.length - 1)))]!;
-        context.fillText(char, x * CELL.w, y * CELL.h);
-      }
-    }
-  }
-
   let drawn = '';
   function draw() {
-    const cell = symbols ? CELL : { w: DOT, h: DOT };
     const height = root.clientHeight * (root.clientWidth < 600 ? 0.55 : 0.66);
-    const cols = Math.ceil(root.clientWidth / cell.w);
-    const rows = Math.ceil(height / cell.h);
+    const cols = Math.ceil(root.clientWidth / DOT);
+    const rows = Math.ceil(height / DOT);
     // the observer also fires for sizes that change nothing
-    const state = [cols, rows, dark.matches, devicePixelRatio].join();
+    const state = [cols, rows, devicePixelRatio].join();
     if (state === drawn) return;
     drawn = state;
-    if (symbols) drawSymbols(cols, rows);
-    else drawDots(cols, rows);
+    drawDots(cols, rows);
   }
 
   draw();
@@ -166,5 +132,4 @@ const { src, mode = 'dots', focus = 0.5 } = Astro.props;
     frame = requestAnimationFrame(draw);
   };
   new ResizeObserver(redraw).observe(root);
-  dark.addEventListener('change', redraw);
 </script>

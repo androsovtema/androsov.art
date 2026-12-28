@@ -1,5 +1,34 @@
 ---
-import Home from '../components/Home.astro';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Mountains from '../components/Mountains.astro';
 ---
 
-<Home src="/mountains/ridge.webp" mode="dots" focus={0.45} />
+<BaseLayout title="Art Androsov" description="Art Androsov">
+  <main>
+    <h1>Art Androsov</h1>
+    <p>
+      <span aria-hidden="true">[↗]: </span><a href="mailto:hi@androsov.art">hi@androsov.art</a>, <a href="https://t.me/androsovart" target="_blank" rel="me noopener">Telegram</a>
+    </p>
+  </main>
+  <Mountains src="/mountains/fitzroy.webp" focus={0.4} />
+</BaseLayout>
+
+<style is:global>
+  body {
+    position: relative;
+    max-width: none;
+    min-height: 100svh;
+  }
+</style>
+
+<style>
+  h1 {
+    margin-bottom: 1em;
+    font-size: 1em;
+    font-weight: 400;
+  }
+
+  p {
+    color: var(--theme-sub-text);
+  }
+</style>
