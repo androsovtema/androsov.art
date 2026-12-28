@@ -1,7 +1,7 @@
 // Project pages from the command line. Needs .env with SUPABASE_URL and SUPABASE_SECRET_KEY.
 // Run without arguments to see the commands. What a client reads changes only with `publish`.
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -26,7 +26,7 @@ const HELP = `
   people                              кто может войти через Google
   invite <человек> <почта>            впустить: войти сможет только эта почта Google
   uninvite <человек>                  закрыть вход: человек и его агенты теряют доступ сразу
-  backup <папка>                      копия базы и новых файлов на этот компьютер
+  backup <папка>                      копия базы и новых файлов на этот компьютер вместо прежней копии
   restore <папка> <копия.json>        вернуть копию в пустую базу
 `;
 const LIMIT_BYTES = 50 * 1024 * 1024;
@@ -605,6 +605,14 @@ const commands = {
     // Written last: a copy exists only when its files are already here
     const file = `${new Date().toISOString().slice(0, 16).replace(':', '-')}.json`;
     await writeWhole(folder, file, JSON.stringify(tables));
+    // One copy is kept. The earlier one goes only when this one is whole and has not lost much: after an accident in the
+    // base it is the only good copy, and a person decides
+    const earlier = (await readdir(folder)).filter((name) => /^\d{4}-\d\d-\d\dT\d\d-\d\d\.json$/.test(name) && name !== file);
+    for (const name of earlier) {
+      const had = JSON.parse(await readFile(path.join(folder, name), 'utf8')).records.length;
+      if (tables.records.length >= had * 0.8) await rm(path.join(folder, name));
+      else console.log(`ВНИМАНИЕ: записей стало намного меньше, было ${had}. Прежняя копия оставлена: ${name}`);
+    }
     console.log(`${path.join(folder, file)}\nпроектов: ${tables.projects.length}, записей: ${tables.records.length}, комментариев: ${tables.record_comments.length}, новых файлов: ${added}`);
   },
 
