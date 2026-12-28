@@ -18,3 +18,37 @@ grant select, insert, update, delete on public.agent_rules to service_role;
 alter table public.journal drop constraint journal_action_check;
 alter table public.journal add constraint journal_action_check check (action in
   ('create', 'save', 'publish', 'hide', 'remove', 'restore', 'done', 'undone', 'reply', 'allow', 'pay', 'link', 'unlink'));
+
+-- Every change gives a record a new version, whoever makes it: the page, an agent or the script
+create function public.stamp_record() returns trigger language plpgsql set search_path = '' as $$
+begin
+  new.updated_at := clock_timestamp();
+  return new;
+end $$;
+revoke execute on function public.stamp_record() from public, anon, authenticated;
+create trigger stamp_record before update on public.records for each row execute function public.stamp_record();
+
+-- `stamps`: the versions somebody has looked at, in the order of `ids`. If one has changed since, nothing is shown
+drop function public.publish_records(uuid, uuid[], uuid, text);
+create function public.publish_records(project uuid, ids uuid[], person uuid default null, via text default null, stamps timestamptz[] default null)
+returns integer language plpgsql set search_path = '' as $$
+declare
+  shown integer;
+begin
+  perform 1 from public.records where project_id = project and id = any (ids) order by id for update;
+  if stamps is not null and exists (
+    select 1 from unnest(ids, stamps) as asked (id, stamp)
+    left join public.records as r on r.id = asked.id and r.project_id = project and r.deleted_at is null
+    where r.updated_at is distinct from asked.stamp
+  ) then
+    raise exception 'changed' using errcode = 'P0001';
+  end if;
+  update public.records
+  set live = draft, published_at = now(), client_state = null, state_by = null, state_at = null,
+    changed_by = person, changed_via = via
+  where project_id = project and id = any (ids) and deleted_at is null and live is distinct from draft;
+  get diagnostics shown = row_count;
+  return shown;
+end $$;
+revoke execute on function public.publish_records(uuid, uuid[], uuid, text, timestamptz[]) from public, anon, authenticated;
+grant execute on function public.publish_records(uuid, uuid[], uuid, text, timestamptz[]) to service_role;

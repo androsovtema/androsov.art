@@ -30,6 +30,7 @@ interface Row {
   state_by: string | null;
   state_at: string | null;
   published_at: string | null;
+  updated_at: string;
   members: { people: { name: string } };
 }
 /** Somebody of the team in one project */
@@ -183,7 +184,7 @@ const authorOf = (access: Access) => ({ changed_by: access.person?.id ?? null, c
 async function findRecords(access: Access, filter: { id?: string; week?: string } = {}) {
   let query = db
     .from('records')
-    .select('id, kind, week, person_id, draft, live, client_state, state_by, state_at, published_at, members!inner(people!inner(name))')
+    .select('id, kind, week, person_id, draft, live, client_state, state_by, state_at, published_at, updated_at, members!inner(people!inner(name))')
     .eq('project_id', access.project_id)
     .is('deleted_at', null)
     .order('week', { ascending: false, nullsFirst: true })
@@ -261,6 +262,10 @@ const COMMENT_FIELDS = 'id, record_id, item, x, y, author, body, created_at, don
 const COMMENT_ROW = `${COMMENT_FIELDS}, person_id, project_links(manage)`;
 // deno-lint-ignore no-explicit-any
 const commentOf = ({ project_links, person_id, records: _, ...comment }: any) => ({ ...comment, team: Boolean(person_id ?? project_links?.manage) });
+
+const differenceOf = (live: Content, draft: Content) =>
+  [...new Set([...Object.keys(live), ...Object.keys(draft)] as (keyof Content)[])]
+    .filter((name) => JSON.stringify(live[name] ?? '') !== JSON.stringify(draft[name] ?? ''));
 
 /** The time spent is shown to the team only; the client gets how the week was divided */
 function forReader(access: Access, row: Row, weekHours: number) {
@@ -351,7 +356,7 @@ async function open(access: Access): Promise<Result> {
         state_by: row.state_by,
         state_at: row.state_at,
         version: row.published_at,
-        ...(access.manage && { mine: mayChange(access, row) }),
+        ...(access.manage && { mine: mayChange(access, row), stamp: row.updated_at, changed: row.live && differenceOf(row.live, row.draft) }),
         ...(seesDrafts(access) && {
           draft: !row.live ? 'new' : JSON.stringify(row.live) === JSON.stringify(row.draft) ? null : 'changed',
         }),
@@ -489,12 +494,14 @@ async function findOwn(access: Access, id: unknown): Promise<Row | Result> {
 }
 const isRefusal = (answer: Row | Result): answer is Result => typeof (answer as Result).status === 'number';
 
-/** Changes one record; the history gets the name of who did it. `hidden`: only if the client does not see it */
-async function change(access: Access, id: string, columns: Record<string, unknown>, { hidden = false } = {}) {
-  let query = db.from('records')
-    .update({ ...columns, ...authorOf(access), updated_at: new Date().toISOString() })
-    .eq('project_id', access.project_id).eq('id', id);
+/**
+ * Changes one record; the history gets the name of who did it. `hidden`: only if the client does not see it.
+ * `stamp`: only the version that was read, somebody else may be writing at this very moment
+ */
+async function change(access: Access, id: string, columns: Record<string, unknown>, { hidden = false, stamp = '' } = {}) {
+  let query = db.from('records').update({ ...columns, ...authorOf(access) }).eq('project_id', access.project_id).eq('id', id);
   if (hidden) query = query.is('live', null);
+  if (stamp) query = query.eq('updated_at', stamp);
   return must(await query.select('id')).length > 0;
 }
 
@@ -565,11 +572,11 @@ async function create(access: Access, input: Input): Promise<Result> {
   const week = kind === 'entry' ? mondayOf(changes.day as string) : null;
 
   const known = must(
-    await db.from('records').select('id, week, person_id, position, title:draft->>title').eq('project_id', access.project_id).eq('kind', kind)
+    await db.from('records').select('id, week, person_id, position, title:draft->>title, day:draft->>day').eq('project_id', access.project_id).eq('kind', kind)
       .is('deleted_at', null).order('position', { ascending: false }).limit(1000),
   );
   // An agent whose connection broke sends the same again
-  const same = known.find((one) => one.title === changes.title && one.week === week && one.person_id === access.person!.id);
+  const same = known.find((one) => one.title === changes.title && one.day === (changes.day ?? null) && one.person_id === access.person!.id);
   if (same) throw new Problem(`Такая запись уже есть, её id ${same.id}. Чтобы изменить её, передай этот id в record`);
   const created = must(
     await db.from('records').insert({
@@ -584,18 +591,18 @@ async function create(access: Access, input: Input): Promise<Result> {
 async function save(access: Access, input: Input): Promise<Result> {
   const row = await findOwn(access, input.record);
   if (isRefusal(row)) return row;
+  // What an agent is asked about depends on the kind it has named
+  if (input.kind !== undefined && input.kind !== row.kind) return NOT_FOUND;
+  if (input.stamp !== undefined && input.stamp !== row.updated_at) return CHANGED;
   const changes = await changesOf(access, row.kind, row.draft, input);
   if (!changes) return BAD;
   const week = row.kind === 'entry' && changes.day ? mondayOf(changes.day as string) : row.week;
   // The week is not part of the draft: the work would move on the client's page before it is shown
-  const isMoved = week !== row.week;
+  if (week !== row.week && row.live) throw new Problem('Клиент видит эту работу, перенести её в другую неделю нельзя. Сначала скрой её');
   const saved = await change(
-    access, row.id,
-    { draft: { ...row.draft, ...changes }, ...(isMoved && { week }), edited_at: new Date().toISOString() },
-    { hidden: isMoved },
+    access, row.id, { draft: { ...row.draft, ...changes }, week, edited_at: new Date().toISOString() }, { stamp: row.updated_at },
   );
-  if (!saved) throw new Problem('Клиент видит эту работу, перенести её в другую неделю нельзя. Сначала скрой её');
-  return open(access);
+  return saved ? open(access) : CHANGED;
 }
 
 /** One-time addresses to upload files to */
@@ -604,8 +611,10 @@ async function uploads(access: Access, input: Input): Promise<Result> {
 }
 
 async function publish(access: Access, input: Input): Promise<Result> {
-  const { records } = input;
+  const { records, stamps } = input;
   if (!Array.isArray(records) || !records.length || records.length > 1000 || !records.every(isUuid)) return BAD;
+  // The versions somebody has looked at: nothing else may reach the client
+  if (stamps !== undefined && !(Array.isArray(stamps) && stamps.length === records.length && stamps.every((one) => !Number.isNaN(Date.parse(one))))) return BAD;
   const wanted = new Set(records);
   const rows = (await findRecords(access)).filter((row) => wanted.has(row.id));
   if (rows.length !== wanted.size) return NOT_FOUND;
@@ -613,11 +622,11 @@ async function publish(access: Access, input: Input): Promise<Result> {
   // By hand it is a choice, an agent may have forgotten to ask
   const untimed = access.via ? rows.filter((row) => row.kind === 'entry' && row.draft.hours === undefined) : [];
   if (untimed.length) throw new Problem(`Не записано время. Спроси у человека, сколько записать: ${untimed.map((row) => `«${row.draft.title}»`).join(', ')}`);
-  must(
-    await db.rpc('publish_records', {
-      project: access.project_id, ids: [...wanted], person: access.person?.id ?? null, via: access.via,
-    }),
-  );
+  const { error } = await db.rpc('publish_records', {
+    project: access.project_id, ids: records, stamps: stamps ?? null, person: access.person?.id ?? null, via: access.via,
+  });
+  if (error?.code === 'P0001') return CHANGED;
+  if (error) throw error;
   return open(access);
 }
 

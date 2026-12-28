@@ -25,8 +25,8 @@ const TYPES: Record<string, string> = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml',
   '.pdf': 'application/pdf', '.zip': 'application/zip',
 };
-/** The size of a picture stands at its beginning */
-const HEAD_BYTES = 256 * 1024;
+/** The size of a picture stands at its beginning, but Photoshop may put megabytes of its own data before it */
+const HEAD_BYTES = [256 * 1024, 6 * 1024 * 1024];
 
 /** Says in words what is wrong with the data: an agent can put it right */
 export class Problem extends Error {}
@@ -69,8 +69,8 @@ interface Stored {
   format: string | null;
 }
 
-async function look(address: string): Promise<Stored | null> {
-  const response = await fetch(address, { headers: { Range: `bytes=0-${HEAD_BYTES - 1}` } });
+async function look(address: string, [limit, ...more] = HEAD_BYTES): Promise<Stored | null> {
+  const response = await fetch(address, { headers: { Range: `bytes=0-${limit! - 1}` } });
   if (!response.ok) return await response.body?.cancel(), null;
   const head = new Uint8Array(await response.arrayBuffer());
   const bytes = Number(response.headers.get('Content-Range')?.split('/')[1] ?? head.length);
@@ -78,7 +78,9 @@ async function look(address: string): Promise<Stored | null> {
     const { width, height, orientation = 1, type } = imageSize(head);
     return { bytes, size: orientation >= 5 ? [height, width] : [width, height], format: type ?? null };
   } catch {
-    return { bytes, size: null, format: null };
+    // Only a JPEG hides its size that deep; a document has none at all
+    const isJpeg = head[0] === 0xff && head[1] === 0xd8;
+    return isJpeg && more.length && bytes > head.length ? look(address, more) : { bytes, size: null, format: null };
   }
 }
 

@@ -1,7 +1,7 @@
 // Project pages from the command line. Needs .env with SUPABASE_URL and SUPABASE_SECRET_KEY.
 // Run without arguments to see the commands. What a client reads changes only with `publish`.
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -18,13 +18,15 @@ const HELP = `
   link <проект> [ГГГГ-ММ-ДД]          ссылка клиента: на весь проект или на одну неделю
   links <проект>                      какие ссылки есть
   unlink <id ссылки>                  отключить ссылку
-  comments <проект> [--all]           комментарии: открытые или все
+  comments [проект] [--all]           комментарии: открытые или все
   done <id комментария> [--undo]      отметить сделанным или вернуть
   pay <проект> <неделя> <статус>      not_ready, ready; --undo снимает отметку «Оплачено»
   rules <файл> [проект]               правила для агентов: общие или одного проекта
   people                              кто может войти через Google
   invite <человек> <почта>            впустить: войти сможет только эта почта Google
   uninvite <человек>                  закрыть вход: человек и его агенты теряют доступ сразу
+  backup <папка>                      копия базы и новых файлов на этот компьютер
+  restore <папка> <копия.json>        вернуть копию в пустую базу
 `;
 const LIMIT_BYTES = 50 * 1024 * 1024;
 const VIEW_SIDE = 1800;
@@ -93,6 +95,40 @@ function mondayOf(day) {
   const date = new Date(`${day}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
   return date.toISOString().slice(0, 10);
+}
+
+/** Everything a copy holds, each table after the ones it points to, with the order for reading page by page */
+const TABLES = {
+  people: 'id', projects: 'id', members: 'project_id,person_id', rates: 'project_id,person_id,from_day', records: 'id',
+  project_links: 'id', record_comments: 'id', payments: 'project_id,week', agent_rules: 'id', journal: 'id',
+};
+
+/** The database gives at most a thousand rows at once */
+async function readAll(name) {
+  const rows = [];
+  for (;;) {
+    const page = await select(name, { order: TABLES[name], offset: rows.length, limit: 1000 });
+    if (!page.length) return rows;
+    rows.push(...page);
+  }
+}
+
+async function storedFiles(folder) {
+  const files = [];
+  for (;;) {
+    const page = await api('/storage/v1/object/list/projects', {
+      method: 'POST', body: { prefix: folder, limit: 1000, offset: files.length, sortBy: { column: 'name', order: 'asc' } },
+    });
+    if (!page.length) return files;
+    files.push(...page.map(({ name }) => name));
+  }
+}
+
+async function eachOf(list, work, workers = 6) {
+  const queue = [...list];
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (queue.length) await work(queue.shift());
+  }));
 }
 
 async function findProject(slug) {
@@ -344,7 +380,7 @@ const commands = {
         old.slug === slug && (old.deleted_at || (old.edited_at && !isDeepStrictEqual(old.draft, draft))));
     const kept = input.records.filter(isEditedOnPage);
     await upsert('records', 'project_id,slug', input.records.filter((record) => !kept.includes(record)).map(({ person, ...record }) => ({
-      ...record, project_id: project.id, person_id: idOf(person), updated_at: new Date().toISOString(), deleted_at: null, edited_at: null,
+      ...record, project_id: project.id, person_id: idOf(person), deleted_at: null, edited_at: null,
       ...BY_SCRIPT,
     })));
     for (const { slug, draft } of kept) {
@@ -458,21 +494,23 @@ const commands = {
     console.log('Ссылка отключена. Уже открытые файлы могут скачиваться ещё до часа');
   },
 
-  async comments(slug, flag) {
-    const project = await findProject(slug);
+  async comments(...args) {
+    const isAll = args.includes('--all');
+    const slug = args.find((one) => one !== '--all');
+    const projects = slug ? [await findProject(slug)] : await select('projects', {});
     const comments = await select('record_comments', {
-      select: '*,records!inner(slug,week,project_id,draft->>title)', 'records.project_id': `eq.${project.id}`,
-      order: 'created_at', ...(flag !== '--all' && { done_at: 'is.null' }),
+      select: '*,records!inner(slug,week,project_id,draft->>title)', order: 'created_at',
+      'records.project_id': `in.(${projects.map(({ id }) => id)})`, ...(!isAll && { done_at: 'is.null' }),
     });
     for (const one of comments) {
       const place = one.item ? `картинка ${one.item} (${one.x}% слева, ${one.y}% сверху)` : 'ко всей записи';
       console.log(
         `\n${one.done_at ? '[сделано] ' : ''}${one.id}\n` +
-        `${one.records.week ?? 'материалы'} / ${one.records.title} (${one.records.slug}) / ${place}\n` +
+        `${slug ? '' : `${projects.find(({ id }) => id === one.records.project_id).name} / `}${one.records.week ?? 'материалы'} / ${one.records.title} (${one.records.slug}) / ${place}\n` +
         `${one.author}, ${one.created_at.slice(0, 16).replace('T', ' ')} UTC: ${one.body}`,
       );
     }
-    if (!comments.length) console.log(flag === '--all' ? 'Комментариев нет' : 'Открытых комментариев нет');
+    if (!comments.length) console.log(isAll ? 'Комментариев нет' : 'Открытых комментариев нет');
   },
 
   async done(id, flag) {
@@ -518,6 +556,65 @@ const commands = {
     const project_id = slug ? (await findProject(slug)).id : null;
     await upsert('agent_rules', 'project_id', { project_id, rules: words, questions, updated_at: new Date().toISOString() });
     console.log(`Правила ${slug ? `проекта ${slug}` : 'для всех проектов'} записаны, вопросов: ${questions.length}`);
+  },
+
+  async backup(folder) {
+    check(folder, 'Укажи папку для копии');
+    const tables = {};
+    for (const name of Object.keys(TABLES)) tables[name] = await readAll(name);
+    let added = 0;
+    for (const { id } of tables.projects) {
+      const place = path.join(folder, 'files', id);
+      await mkdir(place, { recursive: true });
+      const have = new Set(await readdir(place));
+      // A file never changes under its name, so only new ones are taken
+      await eachOf((await storedFiles(id)).filter((name) => !have.has(name)), async (name) => {
+        const data = await patiently(async () => {
+          const response = await fetch(`${process.env.SUPABASE_URL}/storage/v1/object/projects/${id}/${name}`, {
+            headers: { apikey: process.env.SUPABASE_SECRET_KEY },
+          });
+          check(response.ok, `Файл ${name}: хранилище ответило ${response.status}`);
+          return Buffer.from(await response.arrayBuffer());
+        });
+        await writeFile(path.join(place, name), data);
+        added++;
+      });
+    }
+    // Written last: a copy exists only when its files are already here
+    const file = path.join(folder, `${new Date().toISOString().slice(0, 16).replace(':', '-')}.json`);
+    await writeFile(file, JSON.stringify(tables));
+    console.log(`${file}\nпроектов: ${tables.projects.length}, записей: ${tables.records.length}, комментариев: ${tables.record_comments.length}, новых файлов: ${added}`);
+  },
+
+  async restore(folder, copy) {
+    check(folder && copy, 'Укажи папку и имя копии');
+    check(!(await select('projects', { limit: 1 })).length, 'В базе уже есть проекты. Копию можно вернуть только в пустую базу');
+    const tables = JSON.parse(await readFile(path.join(folder, copy), 'utf8'));
+    for (const { id } of tables.projects) {
+      const place = path.join(folder, 'files', id);
+      await eachOf(await readdir(place), async (name) => {
+        const data = await readFile(path.join(place, name));
+        const type = TYPES[path.extname(name)] ?? 'application/octet-stream';
+        await patiently(() => api(`/storage/v1/object/projects/${id}/${name}`, {
+          method: 'POST', body: data, headers: { 'Content-Type': type, 'x-upsert': 'true', 'Cache-Control': 'max-age=31536000' },
+        }));
+      });
+    }
+    // Accounts stay with the old project: each person signs in again with the same address.
+    tables.people = tables.people.map((one) => ({ ...one, user_id: null }));
+    // The history gets new numbers in the same order
+    tables.journal = tables.journal.map(({ id, ...step }) => step);
+    const inParts = async (rows, write) => {
+      for (let from = 0; from < rows.length; from += 500) await write(rows.slice(from, from + 500));
+    };
+    for (const name of Object.keys(TABLES)) {
+      // The database has written "created" for every record by itself
+      if (name === 'journal') await api('/rest/v1/journal?id=gt.0', { method: 'DELETE' });
+      await inParts(tables[name], (rows) => insert(name, rows));
+      // and has taken back "accepted" where a comment was added
+      if (name === 'record_comments') await inParts(tables.records, (rows) => upsert('records', 'id', rows));
+    }
+    console.log(`Возвращено: проектов ${tables.projects.length}, записей ${tables.records.length}`);
   },
 
   async people() {

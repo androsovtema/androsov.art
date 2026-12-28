@@ -75,6 +75,8 @@ interface Base<Kind, Content> extends Decision {
   draft?: 'new' | 'changed' | null;
   /** the team only: whether this person may change it */
   mine?: boolean;
+  /** the team only: the version on the screen, an agent may have changed it meanwhile */
+  stamp?: string;
 }
 type EntryRecord = Base<'entry', Entry> & { week: string };
 type MaterialRecord = Base<'material', Material>;
@@ -855,7 +857,8 @@ async function publish(records: AnyRecord[], own?: HTMLElement) {
   const names = listFormat.format(paid.map(({ from }) => formatWeek(from)));
   if (paid.length && !confirm(`Уже оплачено: ${names}. Если в этих работах менялись часы, сумма не пересчитается. Показать клиенту?`)) return;
   for (let from = 0; from < records.length; from += 300) {
-    await manage('publish', { records: records.slice(from, from + 300).map(({ id }) => id) }, own);
+    const part = records.slice(from, from + 300);
+    await manage('publish', { records: part.map(({ id }) => id), stamps: part.map(({ stamp }) => stamp) }, own);
   }
 }
 
@@ -912,9 +915,12 @@ function editForm(record: AnyRecord, onCancel: () => void) {
     send.disabled = true;
     problem.textContent = '';
     try {
-      await manage('save', { record: record.id, fields: { ...rest, ...(time !== undefined && { hours: time }) } }, form);
+      await manage('save', { record: record.id, stamp: record.stamp, fields: { ...rest, ...(time !== undefined && { hours: time }) } }, form);
     } catch (error) {
-      problem.textContent = explain(error, { 400: 'Проверьте: название не пустое, часы числом от 0 до 100' });
+      problem.textContent = explain(error, {
+        400: 'Проверьте: название не пустое, часы числом от 0 до 100',
+        409: 'Пока вы писали, запись изменили. Скопируйте свой текст и обновите страницу',
+      });
       send.disabled = false;
     }
   });

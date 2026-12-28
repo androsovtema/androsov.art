@@ -47,6 +47,10 @@ interface Shown {
   content: { title: string; items?: Item[]; cover?: unknown; share?: number } & Record<string, unknown>;
   state: 'accepted' | 'changes' | null;
   draft: 'new' | 'changed' | null;
+  /** fields the client still sees as they were */
+  changed: string[] | null;
+  /** the version that was read */
+  stamp: string;
 }
 interface Remark {
   id: string;
@@ -94,6 +98,32 @@ const recordFor = ({ id, kind, week, person, content, state, draft }: Shown, fil
 const filesOf = async (access: Access, week: string | null) =>
   ((await handle(access, { action: 'files', ...(week && { week }) })).body as { files: Record<string, string> }).files;
 
+/** A forgotten work in a week that was already waiting for payment: its sum is not final again */
+function holdsPayment({ records, weeks }: Page, id: string) {
+  const work = records.find((one) => one.id === id)!;
+  const others = records.filter((one) => one.week === work.week && one.id !== id);
+  const isOver = Date.now() >= Date.parse(work.week!) + 7 * 86_400_000;
+  return work.draft === 'new' && isOver && others.length > 0 && others.every(({ draft }) => draft !== 'new') &&
+    weeks.find(({ from }) => from === work.week)?.payment.status === 'not_ready';
+}
+
+const FIELDS: Record<string, string> = {
+  title: 'название', text: 'текст', note: 'подпись', area: 'направление', day: 'день', hours: 'время', items: 'картинки, файлы и ссылки',
+  cover: 'обложка', status: 'статус', need: 'что нужно от клиента', answers: 'готовые ответы', due: 'срок', source: 'откуда задача',
+};
+/** One line of the list a person says yes to */
+function lineFor({ kind, week, person, content: { title, text, note, items = [] }, changed }: Shown) {
+  const words = [text, kind === 'material' && note].filter(Boolean).join(' ');
+  const counted = ([['image', 'картинок'], ['file', 'файлов'], ['link', 'ссылок']] as const)
+    .map(([type, name]) => [items.filter((item) => item.type === type).length, name] as const).filter(([count]) => count);
+  return [
+    `- ${KINDS[kind]} «${title}»${week ? `, неделя с ${week}, ${person}` : ''}`,
+    changed && `новый вариант, изменилось: ${changed.map((name) => FIELDS[name] ?? name).join(', ')}`,
+    counted.length > 0 && counted.map(([count, name]) => `${name}: ${count}`).join(', '),
+    words && `текст: ${words.length > 300 ? `${words.slice(0, 300)}…` : words}`,
+  ].filter(Boolean).join('; ');
+}
+
 // ---------- questions to the person ----------
 
 interface Rules {
@@ -140,7 +170,8 @@ async function questionOf(about: unknown, given: Answer, lines: string[]): Promi
 }
 
 async function findDoubts(access: Access, texts: string[]) {
-  const all = texts.join('\n');
+  // A name of a file on a Mac may have «й» as two signs
+  const all = texts.join('\n').normalize('NFC');
   return (await rulesFor(access)).flatMap(({ questions }) => questions).flatMap(({ pattern, about }) => {
     const found = new RegExp(pattern, 'iu').exec(all)?.[0].trim();
     return found ? [`Найдено «${found}»: ${about}`] : [];
@@ -203,6 +234,8 @@ function serverFor(person: { id: string; name: string }, via: string) {
       const isUntimed = kind === 'entry' && !record && fields.hours === undefined;
       return say([
         `Сохранено черновиком, id ${id}. Клиент этого пока не видит.`,
+        ...(kind === 'entry' && holdsPayment(await pageOf(access), id)
+          ? ['ВАЖНО, скажи человеку: эта неделя уже закончилась, и пока новая работа не показана, клиент не может отметить неделю оплаченной.'] : []),
         ...(isUntimed ? ['Время не записано. Спроси у человека, сколько часов записать, и передай hours с этим id.'] : []),
       ].join(' '));
     });
@@ -359,12 +392,11 @@ function serverFor(person: { id: string; name: string }, via: string) {
     if (!fresh.length) return say('Клиент уже видит всё это');
     const question = await questionOf([access.project_id, fresh.map(({ id, content }) => [id, content])], given, [
       `${client} сразу увидит:`,
-      ...fresh.map(({ kind, week, person, content, draft }) =>
-        `- ${KINDS[kind]} «${content.title}»${week ? `, неделя с ${week}, ${person}` : ''}${draft === 'changed' ? ', новый вариант' : ''}`),
+      ...fresh.map(lineFor),
       'Показать?',
     ]);
     if (question) return question;
-    const done = await handle(access, { action: 'publish', records: fresh.map(({ id }) => id) });
+    const done = await handle(access, { action: 'publish', records: fresh.map(({ id }) => id), stamps: fresh.map(({ stamp }) => stamp) });
     if (done.status >= 300) return explain(done);
     await allow(access, given);
     return say(`Показано клиенту: ${fresh.length}. Скрыть: hide_from_client`);
@@ -389,6 +421,8 @@ function serverFor(person: { id: string; name: string }, via: string) {
     const { records, comments } = await pageOf(access);
     const comment = comments.find((one) => one.id === id);
     if (!comment) return explain({ status: 404 });
+    // An agent whose connection broke sends the same again
+    if (comments.some((one) => one.team && one.record_id === comment.record_id && one.body === text)) return say('Такой ответ у клиента уже есть, второй раз не отправляю');
     const question = await questionOf([access.project_id, id, text], given, [
       `Клиент сразу увидит ответ на «${comment.body.slice(0, 200)}» от имени ${person.name}:`, text,
       ...(await findDoubts(access, [text])), 'Отправить?',
