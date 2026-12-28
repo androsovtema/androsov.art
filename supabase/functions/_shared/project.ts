@@ -269,13 +269,15 @@ const differenceOf = (live: Content, draft: Content) =>
 
 /** The time spent is shown to the team only; the client gets how the week was divided */
 function forReader(access: Access, row: Row, weekHours: number) {
-  const { hours = 0, note, ...rest } = contentOf(access, row);
+  const { hours: written, note, ...rest } = contentOf(access, row);
+  const hours = written ?? 0;
   // The note of a material is its caption, the note of a work is about its time
   if (row.kind !== 'entry') return { ...rest, note };
   return {
     ...rest,
     share: weekHours ? Math.round((hours / weekHours) * 1000) / 1000 : 0,
-    ...(access.manage && { hours, note }),
+    // An agent has to tell «no time was spent» from «nobody has written it yet»
+    ...(access.manage && { hours: access.via ? written : hours, note }),
   };
 }
 
