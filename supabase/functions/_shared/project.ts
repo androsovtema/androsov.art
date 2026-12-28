@@ -1,0 +1,714 @@
+// What can be done with a project and who may do it. Every door (the page, the agents) goes through here,
+// so the rules are the same for all of them. Clients get published content, never drafts.
+// The team sees drafts and publishes, but never accepts or pays for the client.
+import { createClient } from 'npm:@supabase/supabase-js@2.89.0';
+
+export const db = createClient(
+  Deno.env.get('SUPABASE_URL')!,
+  JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS')!).default,
+  { auth: { persistSession: false, autoRefreshToken: false } },
+);
+
+const FILE_SECONDS = 60 * 60;
+const COMMENTS_PER_MINUTE = 10;
+const COMMENTS_PER_RECORD = 300;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** For so long a replaced or removed version can be brought back */
+const KEEP_DAYS = 30;
+
+interface Picture {
+  file: string;
+  thumb: string;
+  original?: string;
+}
+interface Item {
+  type: 'image' | 'file' | 'link';
+  id?: string;
+  picture?: Picture;
+  before?: Picture;
+  file?: string;
+}
+interface Content {
+  day?: string | null;
+  hours?: number;
+  note?: string;
+  items?: Item[];
+  cover?: { file: string };
+}
+interface Row {
+  id: string;
+  kind: 'entry' | 'material' | 'task';
+  week: string | null;
+  person_id: string;
+  draft: Content;
+  live: Content | null;
+  client_state: string | null;
+  state_by: string | null;
+  state_at: string | null;
+  published_at: string | null;
+  members: { people: { name: string } };
+}
+/** Somebody of the team in one project */
+interface Person {
+  id: string;
+  name: string;
+  role: 'owner' | 'member';
+}
+/** Who is asking and what they may see */
+export interface Access {
+  project_id: string;
+  projects: { name: string; client: string | null };
+  /** null opens the whole project */
+  week: string | null;
+  /** sees drafts, writes nothing */
+  preview: boolean;
+  /** changes the project: only for the team */
+  manage: boolean;
+  /** null when a person has signed in */
+  link: string | null;
+  /** who of the team acts; null for clients. The team's own link acts as the owner */
+  person: Person | null;
+  /** the name of the agent when it is not the person's own hand */
+  via: string | null;
+}
+interface Rate {
+  person_id: string;
+  from_day: string;
+  amount: number;
+}
+interface Payment {
+  week: string;
+  status: 'not_ready' | 'ready' | 'paid';
+  amount: number | null;
+  paid_by: string | null;
+  paid_at: string | null;
+}
+export type Input = Record<string, unknown>;
+export type Result = { status: number; body?: unknown };
+
+export const NOT_FOUND: Result = { status: 404, body: {} };
+const BAD: Result = { status: 400, body: {} };
+const FORBIDDEN: Result = { status: 403, body: {} };
+const CHANGED: Result = { status: 409, body: {} };
+
+/** Unwraps a database answer; details go to the log, never to the visitor */
+function must<T>({ data, error }: { data: T; error: unknown }): NonNullable<T> {
+  if (error) throw error;
+  return data as NonNullable<T>;
+}
+
+const isUuid = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+const isDay = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) &&
+  new Date(value).toISOString().startsWith(value);
+const isPercent = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 100;
+
+function cleanText(value: unknown, limit: number) {
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim();
+  return text && text.length <= limit ? text : null;
+}
+
+async function hashOf(key: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const MEMBER = 'role, people!inner(id, name)';
+type MemberRow = { role: Person['role']; people: { id: string; name: string } };
+const personOf = ({ role, people }: MemberRow): Person => ({ ...people, role });
+
+/** The owner goes first */
+async function findTeam(project_id: string) {
+  const rows = must(await db.from('members').select(MEMBER).eq('project_id', project_id).order('role', { ascending: false }));
+  return (rows as unknown as MemberRow[]).map(personOf);
+}
+
+/** A wrong, missing, expired or disabled key opens nothing, and the answer does not say which it was */
+export async function accessByKey(key: unknown): Promise<Access | null> {
+  if (typeof key !== 'string' || !/^[\w-]{43}$/.test(key)) return null;
+  const { data, error } = await db
+    .from('project_links')
+    .select('id, project_id, week, preview, manage, projects!inner(name, client)')
+    .eq('key_hash', await hashOf(key))
+    .is('disabled_at', null)
+    .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  const { id, ...rest } = data as unknown as { id: string } & Pick<Access, 'project_id' | 'projects' | 'week' | 'preview' | 'manage'>;
+  return { ...rest, link: id, person: rest.manage ? (await findTeam(rest.project_id))[0] ?? null : null, via: null };
+}
+
+/** `person` is null when the account belongs to nobody we have invited */
+export interface Account {
+  person: { id: string; name: string } | null;
+  /** the application that signed in for the person, null for our own page */
+  agent: string | null;
+}
+
+/** Asks Supabase Auth itself and not only the signature: an account that was signed out or disconnected is refused at once */
+export async function accountOf(token: unknown): Promise<Account | null> {
+  if (typeof token !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) return null;
+  const { data, error } = await db.auth.getUser(token);
+  if (error) {
+    if (error.status && error.status < 500) return null;
+    throw error;
+  }
+  const claims = JSON.parse(atob(token.split('.')[1]!.replaceAll('-', '+').replaceAll('_', '/')));
+  const person = await db.from('people').select('id, name').eq('user_id', data.user.id).not('email', 'is', null).maybeSingle();
+  if (person.error) throw person.error;
+  return { person: person.data, agent: typeof claims.client_id === 'string' ? claims.client_id : null };
+}
+
+/** The projects of a person and nothing about the others */
+export async function projectsOf(person: { id: string }) {
+  const rows = must(
+    await db.from('members').select('role, projects!inner(slug, name, client)').eq('person_id', person.id),
+  ) as unknown as { role: Person['role']; projects: { slug: string; name: string; client: string | null } }[];
+  return rows.map(({ role, projects }) => ({ ...projects, role })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function accessOf(person: { id: string; name: string }, slug: unknown, via: string | null = null): Promise<Access | null> {
+  if (typeof slug !== 'string') return null;
+  const { data, error } = await db
+    .from('members')
+    .select('role, project_id, projects!inner(slug, name, client)')
+    .eq('person_id', person.id)
+    .eq('projects.slug', slug)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  const { role, project_id, projects } = data as unknown as { role: Person['role']; project_id: string; projects: Access['projects'] };
+  return {
+    project_id, projects: { name: projects.name, client: projects.client },
+    week: null, preview: false, manage: true, link: null, person: { ...person, role }, via,
+  };
+}
+
+const seesDrafts = (access: Access) => access.preview || access.manage;
+const isOwner = (access: Access) => access.person?.role === 'owner';
+/** Everybody changes their own works; tasks and materials are common; the owner changes everything */
+const mayChange = (access: Access, row: Pick<Row, 'kind' | 'person_id'>) =>
+  access.manage && (isOwner(access) || row.kind !== 'entry' || row.person_id === access.person?.id);
+/** A member does not learn how long the others worked and what they earned */
+const knowsTime = (access: Access, row: Pick<Row, 'person_id'>) =>
+  !access.person || isOwner(access) || row.person_id === access.person.id;
+/** Goes into every change of a record: the database writes the history from it */
+const authorOf = (access: Access) => ({ changed_by: access.person?.id ?? null, changed_via: access.via });
+
+/** Records that may be seen. Everything else in this file goes through here */
+async function findRecords(access: Access, filter: { id?: string; week?: string } = {}) {
+  let query = db
+    .from('records')
+    .select('id, kind, week, person_id, draft, live, client_state, state_by, state_at, published_at, members!inner(people!inner(name))')
+    .eq('project_id', access.project_id)
+    .is('deleted_at', null)
+    .order('week', { ascending: false, nullsFirst: true })
+    .order('position')
+    .order('created_at')
+    .limit(1000);
+  if (!seesDrafts(access)) query = query.not('live', 'is', null);
+  if (access.week) query = query.eq('kind', 'entry').eq('week', access.week);
+  if (filter.id) query = query.eq('id', filter.id);
+  if (filter.week) query = query.eq('week', filter.week);
+  return must(await query) as unknown as Row[];
+}
+
+const contentOf = (access: Access, row: Row): Content => (seesDrafts(access) ? row.draft : row.live!);
+
+async function signFiles(access: Access, rows: Row[]) {
+  const files = [
+    ...new Set(
+      rows.flatMap((row) => {
+        const { items = [], cover } = contentOf(access, row);
+        const pictures = items.flatMap((item) => [item.picture, item.before]);
+        return [
+          cover?.file,
+          ...items.map((item) => item.file),
+          ...pictures.flatMap((picture) => [picture?.file, picture?.thumb, picture?.original]),
+        ].filter((file) => file !== undefined);
+      }),
+    ),
+  ];
+  if (!files.length) return {};
+  const signed = must(
+    await db.storage.from('projects').createSignedUrls(files.map((file) => `${access.project_id}/${file}`), FILE_SECONDS),
+  );
+  return Object.fromEntries(signed.map((entry, index) => [files[index], entry.signedUrl]));
+}
+
+/** Money for a week, or null while some rate is not set */
+function weekAmount(access: Access, rows: Row[], rates: Rate[]) {
+  let cents = 0;
+  for (const row of rows) {
+    const { hours = 0, day } = contentOf(access, row);
+    if (!hours) continue;
+    // Work without an exact day counts by the first day of its week
+    const rate = rates
+      .filter((one) => one.person_id === row.person_id && one.from_day <= (day ?? row.week!))
+      .reduce<Rate | null>((latest, one) => (latest && latest.from_day > one.from_day ? latest : one), null);
+    if (!rate) return null;
+    cents += Math.round(hours * Number(rate.amount) * 100);
+  }
+  return cents / 100;
+}
+
+const findRates = async (access: Access) =>
+  must(await db.from('rates').select('person_id, from_day, amount').eq('project_id', access.project_id)) as Rate[];
+
+/** Weeks where some work is still a draft: their sum is not final */
+async function findUnfinishedWeeks(access: Access) {
+  const rows = must(
+    await db.from('records').select('week').eq('project_id', access.project_id).eq('kind', 'entry')
+      .is('live', null).is('deleted_at', null).limit(1000),
+  );
+  return new Set(rows.map((row) => row.week as string));
+}
+
+/** A week is ready by itself once it is over, all its work is published and there is something to pay; a status set by hand is stronger */
+function statusOf(week: string, payment: Payment | undefined, unfinished: Set<string>, amount: number | null) {
+  if (payment) return payment.status;
+  const isOver = Date.now() >= Date.parse(week) + 7 * DAY_MS;
+  return isOver && !unfinished.has(week) && amount ? 'ready' : 'not_ready';
+}
+
+const COMMENT_FIELDS = 'id, record_id, item, x, y, author, body, created_at, done_at';
+const COMMENT_ROW = `${COMMENT_FIELDS}, person_id, project_links(manage)`;
+// deno-lint-ignore no-explicit-any
+const commentOf = ({ project_links, person_id, records: _, ...comment }: any) => ({ ...comment, team: Boolean(person_id ?? project_links?.manage) });
+
+/** The hours that count for this reader */
+const hoursFor = (access: Access, row: Row) => (knowsTime(access, row) ? contentOf(access, row).hours ?? 0 : 0);
+
+/** The time spent is shown to the team only; the client gets how the week was divided */
+function forReader(access: Access, row: Row, weekHours: number) {
+  const { hours: _, note, ...rest } = contentOf(access, row);
+  // The note of a material is its caption, the note of a work is about its time
+  if (row.kind !== 'entry') return { ...rest, note };
+  return {
+    ...rest,
+    share: weekHours ? Math.round((hoursFor(access, row) / weekHours) * 1000) / 1000 : 0,
+    ...(access.manage && knowsTime(access, row) && { hours: hoursFor(access, row), note }),
+  };
+}
+
+async function open(access: Access): Promise<Result> {
+  const withMoney = !access.week;
+  const [rows, rates, payments, unfinished, team] = await Promise.all([
+    findRecords(access),
+    withMoney ? findRates(access) : [],
+    withMoney
+      ? db.from('payments').select('week, status, amount, paid_by, paid_at').eq('project_id', access.project_id)
+        .then((answer) => must(answer) as Payment[])
+      : [],
+    findUnfinishedWeeks(access),
+    findTeam(access.project_id),
+  ]);
+  const weeks = [...new Set(rows.flatMap((row) => row.week ?? []))];
+  const isFirstScreen = (row: Row) => row.kind === 'material' || row.week === weeks[0];
+
+  const [comments, files] = await Promise.all([
+    rows.length
+      ? db
+        .from('record_comments')
+        .select(`${COMMENT_ROW}, records!inner(project_id)`)
+        .eq('records.project_id', access.project_id)
+        // The database gives 1000 rows at most: the newest matter more
+        .order('created_at', { ascending: false })
+        .limit(1000)
+        .then(must)
+      : [],
+    signFiles(access, rows.filter(isFirstScreen)),
+  ]);
+  const visible = new Set(rows.map((row) => row.id));
+  const hoursIn = (week: string | null) =>
+    rows.reduce((sum, row) => sum + (row.week === week ? hoursFor(access, row) : 0), 0);
+  const weekHours = new Map(weeks.map((week) => [week, hoursIn(week)]));
+
+  return {
+    status: 200,
+    body: {
+      project: access.projects.name,
+      client: clientOf(access),
+      team: team.map(({ name }) => name),
+      preview: access.preview,
+      manage: access.manage,
+      ...(access.manage && { me: access.person?.name ?? null, owner: isOwner(access) }),
+      weeks: weeks.map((week) => {
+        if (!withMoney) return { from: week, payment: null };
+        const payment = payments.find((one) => one.week === week);
+        const own = rows.filter((row) => row.week === week);
+        const earned = weekAmount(access, own, rates);
+        const status = statusOf(week, payment, unfinished, earned);
+        const isMember = access.person !== null && !isOwner(access);
+        // The client meets a sum only where there is something to pay, a member meets only their own part
+        const showsMoney = access.manage || (status === 'ready' && !isMember);
+        const amount = isMember
+          ? weekAmount(access, own.filter((row) => knowsTime(access, row)), rates)
+          : status === 'paid' ? Number(payment!.amount) : earned;
+        return {
+          from: week,
+          payment: {
+            status,
+            amount: showsMoney ? amount : null,
+            hours: access.manage ? Math.round(weekHours.get(week)! * 100) / 100 : null,
+            paid_by: payment?.paid_by ?? null,
+            paid_at: payment?.paid_at ?? null,
+          },
+        };
+      }),
+      records: rows.map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        week: row.week,
+        person: row.members.people.name,
+        content: forReader(access, row, weekHours.get(row.week ?? '') ?? 0),
+        state: row.client_state,
+        state_by: row.state_by,
+        state_at: row.state_at,
+        version: row.published_at,
+        ...(access.manage && { mine: mayChange(access, row) }),
+        ...(seesDrafts(access) && {
+          draft: !row.live ? 'new' : JSON.stringify(row.live) === JSON.stringify(row.draft) ? null : 'changed',
+        }),
+      })),
+      comments: comments
+        .filter((comment) => visible.has(comment.record_id))
+        .reverse()
+        .map(commentOf),
+      files,
+    },
+  };
+}
+
+const clientOf = (access: Access) => access.projects.client ?? 'Клиент';
+
+/** The name is optional: whoever holds the link speaks for the client or for the team */
+function signatureOf(access: Access, input: Input) {
+  if (access.person) return access.person.name;
+  return cleanText(input.author, 60) ?? clientOf(access);
+}
+
+const stateColumns = ({ state, ...rest }: { state: string | null; state_by: string | null; state_at: string | null }) => ({
+  client_state: state,
+  ...rest,
+});
+
+async function addComment(access: Access, input: Input): Promise<Result> {
+  if (!isUuid(input.record)) return NOT_FOUND;
+  const [row] = await findRecords(access, { id: input.record });
+  if (!row) return NOT_FOUND;
+
+  const author = signatureOf(access, input);
+  const body = cleanText(input.body, 2000);
+  if (!body) return BAD;
+
+  const place: { item: string | null; x: number | null; y: number | null } = { item: null, x: null, y: null };
+  if (input.item != null) {
+    const known = contentOf(access, row).items?.some((item) => item.type === 'image' && item.id === input.item);
+    if (!known || !isPercent(input.x) || !isPercent(input.y)) return BAD;
+    Object.assign(place, { item: input.item, x: input.x, y: input.y });
+  }
+
+  const from = access.link ? { link_id: access.link } : { person_id: access.person!.id };
+  const minuteAgo = new Date(Date.now() - 60_000).toISOString();
+  const count = { count: 'exact', head: true } as const;
+  const [recent, total] = await Promise.all([
+    db.from('record_comments').select('id', count).match(from).gte('created_at', minuteAgo),
+    db.from('record_comments').select('id', count).eq('record_id', row.id),
+  ]);
+  if (recent.error || total.error) throw recent.error ?? total.error;
+  if (recent.count! >= COMMENTS_PER_MINUTE || total.count! >= COMMENTS_PER_RECORD) return { status: 429, body: {} };
+
+  // The state goes first: if the comment then fails, sending again repeats nothing
+  let state = { state: row.client_state, state_by: row.state_by, state_at: row.state_at };
+  if (input.changes === true && row.kind === 'entry' && !access.manage) {
+    state = { state: 'changes', state_by: author, state_at: new Date().toISOString() };
+    must(await db.from('records').update(stateColumns(state)).eq('id', row.id).select('id'));
+  }
+  const comment = must(
+    await db
+      .from('record_comments')
+      // What the team writes asks nothing of the team, so it is never an open comment
+      .insert({ record_id: row.id, ...from, author, body, ...place, ...(access.manage && { done_at: new Date().toISOString() }) })
+      .select(COMMENT_ROW)
+      .single(),
+  );
+  // The database takes an acceptance back when a comment arrives
+  if (state.state === 'accepted' && !access.manage) state.state = 'changes';
+  return { status: 201, body: { comment: commentOf(comment), ...state } };
+}
+
+async function accept(access: Access, input: Input): Promise<Result> {
+  if (!isUuid(input.record)) return NOT_FOUND;
+  const [row] = await findRecords(access, { id: input.record });
+  if (!row || row.kind !== 'entry') return NOT_FOUND;
+  if (typeof input.version !== 'string') return BAD;
+  const author = signatureOf(access, input);
+
+  // Only the version on the client's screen can be accepted
+  if (input.version !== row.published_at) return CHANGED;
+  const change = { state: 'accepted', state_by: author, state_at: new Date().toISOString() };
+  const { data, error } = await db
+    .from('records')
+    .update(stateColumns(change))
+    .eq('id', row.id)
+    .eq('published_at', input.version)
+    .select('id');
+  if (error?.code === 'P0001') return CHANGED;
+  if (error) throw error;
+  return data.length ? { status: 200, body: change } : CHANGED;
+}
+
+async function markPaid(access: Access, input: Input): Promise<Result> {
+  if (access.week || !isDay(input.week)) return NOT_FOUND;
+  const [rows, rates, unfinished, known] = await Promise.all([
+    findRecords(access, { week: input.week }),
+    findRates(access),
+    findUnfinishedWeeks(access),
+    db.from('payments').select('*').eq('project_id', access.project_id).eq('week', input.week).maybeSingle(),
+  ]);
+  if (known.error) throw known.error;
+  const amount = weekAmount(access, rows, rates);
+  if (!rows.length || amount === null || statusOf(input.week, known.data ?? undefined, unfinished, amount) !== 'ready') return CHANGED;
+  // The client confirms the sum on the screen; if it has changed meanwhile, the page must reload
+  if (input.amount !== amount) return CHANGED;
+
+  const paid = { status: 'paid', amount, paid_by: signatureOf(access, input), paid_at: new Date().toISOString() };
+  const marking = known.data
+    ? db.from('payments').update(paid).eq('project_id', access.project_id).eq('week', input.week).eq('status', 'ready')
+    : db.from('payments').insert({ ...paid, project_id: access.project_id, week: input.week });
+  const { data, error } = await marking.select('status, amount, paid_by, paid_at');
+  // Two people pressed at the same moment: the first one is written down
+  if (error?.code === '23505') return CHANGED;
+  if (error) throw error;
+  return data.length ? { status: 200, body: { payment: { ...data[0], amount: null, hours: null } } } : CHANGED;
+}
+
+// ---------- the team's own actions ----------
+
+/** What is written down besides the changes of records: those the database writes itself */
+async function log(access: Access, action: string, more: { record_id?: string; detail?: string } = {}) {
+  must(
+    await db.from('journal')
+      .insert({ project_id: access.project_id, person_id: access.person?.id ?? null, via: access.via, action, ...more })
+      .select('id'),
+  );
+}
+
+/** One record the team may change, or the refusal */
+async function findOwn(access: Access, id: unknown): Promise<Row | Result> {
+  if (!isUuid(id)) return NOT_FOUND;
+  const [row] = await findRecords(access, { id });
+  if (!row) return NOT_FOUND;
+  return mayChange(access, row) ? row : FORBIDDEN;
+}
+const isRefusal = (answer: Row | Result): answer is Result => typeof (answer as Result).status === 'number';
+
+/** Changes one record; the history gets the name of who did it */
+async function change(access: Access, id: string, columns: Record<string, unknown>) {
+  must(
+    await db.from('records')
+      .update({ ...columns, ...authorOf(access), updated_at: new Date().toISOString() })
+      .eq('project_id', access.project_id).eq('id', id).select('id'),
+  );
+}
+
+const TASK_STATUSES = ['doing', 'next', 'waiting', 'paused', 'done'];
+/** What may be edited on the page and how long it may be; files and days are changed by the script */
+const EDITABLE: Record<Row['kind'], Record<string, number>> = {
+  entry: { title: 200, text: 3000, area: 60 },
+  material: { title: 100, note: 200 },
+  task: { title: 200, text: 1000, need: 300, due: 100 },
+};
+
+async function save(access: Access, input: Input): Promise<Result> {
+  const row = await findOwn(access, input.record);
+  if (isRefusal(row)) return row;
+  const changes: Record<string, unknown> = {};
+  const fields = Object(input.fields) as Input;
+  for (const [name, limit] of Object.entries(EDITABLE[row.kind])) {
+    if (!(name in fields)) continue;
+    const value = fields[name] === '' ? '' : cleanText(fields[name], limit);
+    if (value === null || (name === 'title' && !value)) return BAD;
+    changes[name] = value;
+  }
+  if ('hours' in fields && row.kind === 'entry') {
+    const { hours } = fields;
+    if (typeof hours !== 'number' || !(hours >= 0 && hours <= 100)) return BAD;
+    changes.hours = Math.round(hours * 100) / 100;
+  }
+  if ('status' in fields && row.kind === 'task') {
+    if (!TASK_STATUSES.includes(fields.status as string)) return BAD;
+    changes.status = fields.status;
+  }
+  if (!Object.keys(changes).length) return BAD;
+  await change(access, row.id, { draft: { ...row.draft, ...changes }, edited_at: new Date().toISOString() });
+  return open(access);
+}
+
+async function publish(access: Access, input: Input): Promise<Result> {
+  const { records } = input;
+  if (!Array.isArray(records) || !records.length || records.length > 1000 || !records.every(isUuid)) return BAD;
+  const wanted = new Set(records);
+  const rows = (await findRecords(access)).filter((row) => wanted.has(row.id));
+  if (rows.length !== wanted.size) return NOT_FOUND;
+  if (!rows.every((row) => mayChange(access, row))) return FORBIDDEN;
+  must(
+    await db.rpc('publish_records', {
+      project: access.project_id, ids: [...wanted], person: access.person?.id ?? null, via: access.via,
+    }),
+  );
+  return open(access);
+}
+
+async function hide(access: Access, input: Input): Promise<Result> {
+  const row = await findOwn(access, input.record);
+  if (isRefusal(row)) return row;
+  await change(access, row.id, { live: null, published_at: null, client_state: null, state_by: null, state_at: null });
+  return open(access);
+}
+
+/** Only what the client does not see can be removed; it stays in the history and can be brought back */
+async function remove(access: Access, input: Input): Promise<Result> {
+  const row = await findOwn(access, input.record);
+  if (isRefusal(row)) return row;
+  if (row.live) return CHANGED;
+  await change(access, row.id, { deleted_at: new Date().toISOString() });
+  return open(access);
+}
+
+interface Step {
+  id: number;
+  action: string;
+  via: string | null;
+  detail: string | null;
+  created_at: string;
+  before: { title?: string } | null;
+  people: { name: string } | null;
+  records: Pick<Row, 'id' | 'kind' | 'person_id'> & { title: string | null } | null;
+}
+const STEP = 'id, action, via, detail, created_at, before, people(name), records(id, kind, person_id, title:draft->>title)';
+const sinceKept = () => new Date(Date.now() - KEEP_DAYS * DAY_MS).toISOString();
+
+async function history(access: Access): Promise<Result> {
+  const steps = must(
+    await db.from('journal').select(STEP).eq('project_id', access.project_id).gte('created_at', sinceKept())
+      .order('id', { ascending: false }).limit(200),
+  ) as unknown as Step[];
+  return {
+    status: 200,
+    body: {
+      steps: steps.map(({ id, action, via, detail, created_at, before, people, records }) => ({
+        id, action, via, detail, at: created_at,
+        person: people?.name ?? null,
+        title: before?.title ?? records?.title ?? null,
+        // The old text itself stays here: it carries the time of other people's work
+        restorable: before !== null && records !== null && mayChange(access, records),
+      })),
+    },
+  };
+}
+
+/** Brings back the version that was replaced, as a draft: the client sees it only after `publish` */
+async function restore(access: Access, input: Input): Promise<Result> {
+  if (typeof input.step !== 'number' || !Number.isSafeInteger(input.step)) return NOT_FOUND;
+  const { data, error } = await db.from('journal').select(STEP)
+    .eq('project_id', access.project_id).eq('id', input.step).gte('created_at', sinceKept()).maybeSingle();
+  if (error) throw error;
+  const step = data as unknown as Step | null;
+  if (!step?.records || !step.before) return NOT_FOUND;
+  if (!mayChange(access, step.records)) return FORBIDDEN;
+  await change(access, step.records.id, { draft: step.before, deleted_at: null, edited_at: new Date().toISOString() });
+  return open(access);
+}
+
+async function closeComment(access: Access, input: Input): Promise<Result> {
+  if (!isUuid(input.comment)) return NOT_FOUND;
+  const known = must(
+    await db.from('record_comments').select('id, record_id, records!inner(project_id)').eq('id', input.comment).eq('records.project_id', access.project_id),
+  );
+  if (!known.length) return NOT_FOUND;
+  must(await db.from('record_comments').update({ done_at: input.done === false ? null : new Date().toISOString() }).eq('id', input.comment).select('id'));
+  await log(access, input.done === false ? 'undone' : 'done', { record_id: known[0]!.record_id });
+  return open(access);
+}
+
+/** Also takes back a mistaken "paid". `shown` is the status on the screen: the client may have paid meanwhile */
+async function setPayment(access: Access, input: Input): Promise<Result> {
+  if (!isOwner(access)) return FORBIDDEN;
+  if (!isDay(input.week) || (input.status !== 'ready' && input.status !== 'not_ready')) return BAD;
+  const [rows, rates, unfinished, known] = await Promise.all([
+    findRecords(access, { week: input.week }),
+    findRates(access),
+    findUnfinishedWeeks(access),
+    db.from('payments').select('*').eq('project_id', access.project_id).eq('week', input.week).maybeSingle(),
+  ]);
+  if (known.error) throw known.error;
+  if (!rows.length) return NOT_FOUND;
+  if (input.shown !== statusOf(input.week, known.data ?? undefined, unfinished, weekAmount(access, rows, rates))) return CHANGED;
+  const next = { status: input.status, amount: null, paid_by: null, paid_at: null };
+  const setting = known.data
+    ? db.from('payments').update(next).eq('project_id', access.project_id).eq('week', input.week).eq('status', known.data.status)
+    : db.from('payments').insert({ ...next, project_id: access.project_id, week: input.week });
+  const { data, error } = await setting.select('week');
+  if (error?.code === '23505') return CHANGED;
+  if (error) throw error;
+  if (!data.length) return CHANGED;
+  await log(access, 'pay', { detail: `${input.week} ${input.status}` });
+  return open(access);
+}
+
+/** Links of the client. A new key is shown once: only its hash is kept */
+async function clientLinks(access: Access, input: Input): Promise<Result> {
+  if (!isOwner(access)) return FORBIDDEN;
+  let key: string | undefined;
+  if (input.create === true) {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    key = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace('=', '');
+    must(await db.from('project_links').insert({ project_id: access.project_id, key_hash: await hashOf(key) }).select('id'));
+    await log(access, 'link');
+  }
+  const own = () => db.from('project_links');
+  if (isUuid(input.disable)) {
+    const disabled = must(
+      await own().update({ disabled_at: new Date().toISOString() })
+        .eq('project_id', access.project_id).eq('id', input.disable).eq('manage', false).eq('preview', false).is('disabled_at', null).select('id'),
+    );
+    if (disabled.length) await log(access, 'unlink');
+  }
+  const links = must(
+    await own().select('id, week, created_at')
+      .eq('project_id', access.project_id).eq('manage', false).eq('preview', false).is('disabled_at', null).order('created_at'),
+  );
+  return { status: 200, body: { links, ...(key && { key }) } };
+}
+
+const TEAM_ACTIONS: Record<string, (access: Access, input: Input) => Promise<Result>> = {
+  save, publish, hide, remove, history, restore, done: closeComment, pay: setPayment, links: clientLinks,
+};
+
+export async function handle(access: Access, input: Input): Promise<Result> {
+  if (typeof input.action === 'string' && Object.hasOwn(TEAM_ACTIONS, input.action)) {
+    return access.manage ? TEAM_ACTIONS[input.action]!(access, input) : NOT_FOUND;
+  }
+  switch (input.action) {
+    case 'open':
+      // The team looks at the page as the client will see it once the drafts are published
+      return open(access.manage && input.as === 'client' ? { ...access, manage: false, preview: true } : access);
+    case 'files':
+      return isDay(input.week)
+        ? { status: 200, body: { files: await signFiles(access, await findRecords(access, { week: input.week })) } }
+        : { status: 200, body: { files: await signFiles(access, (await findRecords(access)).filter((row) => !row.week)) } };
+    case 'comment':
+      return access.preview ? FORBIDDEN : addComment(access, input);
+    case 'accept':
+      return seesDrafts(access) ? FORBIDDEN : accept(access, input);
+    case 'paid':
+      return seesDrafts(access) ? FORBIDDEN : markPaid(access, input);
+    default:
+      return NOT_FOUND;
+  }
+}

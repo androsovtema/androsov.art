@@ -1,6 +1,19 @@
 project_id = "androsov-art"
 
-# The function checks the key from the link itself
+[auth]
+site_url = "https://androsov.art"
+additional_redirect_urls = ["https://androsov.art/project/"]
+
+# Only Google. Its client id and secret are kept in the dashboard, not here
+[auth.email]
+enabled = false
+
+# An account is created only for an email that has been invited
+[auth.hook.before_user_created]
+enabled = true
+uri = "pg-functions://postgres/public/only_invited"
+
+# The functions check the key or the sign-in themselves
 [functions.report]
 verify_jwt = false
 

@@ -21,6 +21,9 @@ const HELP = `
   comments <проект> [--all]           комментарии: открытые или все
   done <id комментария> [--undo]      отметить сделанным или вернуть
   pay <проект> <неделя> <статус>      not_ready, ready; --undo снимает отметку «Оплачено»
+  people                              кто может войти через Google
+  invite <человек> <почта>            впустить: войти сможет только эта почта Google
+  uninvite <человек>                  закрыть вход: человек и его агенты теряют доступ сразу
 `;
 const LIMIT_BYTES = 50 * 1024 * 1024;
 const VIEW_SIDE = 1800;
@@ -267,6 +270,15 @@ const sumHours = (records) =>
 
 const stateOf = ({ live, draft }) => (!live ? 'новое' : isDeepStrictEqual(live, draft) ? null : 'изменено');
 const RECORD = 'id,slug,kind,week,draft,live';
+/** The history of a record keeps who changed it; here it is nobody in particular */
+const BY_SCRIPT = { changed_by: null, changed_via: null };
+
+async function findPerson(slug) {
+  check(slug, 'Укажи человека');
+  const [person] = await select('people', { slug: `eq.${slug}`, select: 'id,slug,name,email,user_id' });
+  check(person, `Человека «${slug}» нет`);
+  return person;
+}
 
 async function createLink(project, extra) {
   const key = randomBytes(32).toString('base64url');
@@ -331,6 +343,7 @@ const commands = {
     const kept = input.records.filter(isEditedOnPage);
     await upsert('records', 'project_id,slug', input.records.filter((record) => !kept.includes(record)).map(({ person, ...record }) => ({
       ...record, project_id: project.id, person_id: idOf(person), updated_at: new Date().toISOString(), deleted_at: null, edited_at: null,
+      ...BY_SCRIPT,
     })));
     for (const { slug, draft } of kept) {
       const old = known.find((record) => record.slug === slug).draft;
@@ -396,7 +409,7 @@ const commands = {
     const project = await findProject(slug);
     for (const name of names) {
       const changed = await patch('records', { project_id: `eq.${project.id}`, slug: `eq.${name}` }, {
-        live: null, published_at: null, client_state: null, state_by: null, state_at: null,
+        live: null, published_at: null, client_state: null, state_by: null, state_at: null, ...BY_SCRIPT,
       });
       check(changed.length, `Нет записи «${name}»`);
     }
@@ -484,6 +497,29 @@ const commands = {
       check(changed.length, 'Статус только что изменился, проверь и повтори');
     }
     console.log(`Неделя с ${mondayOf(day)}: ${status === 'ready' ? 'готово к оплате' : 'не готово к оплате'}`);
+  },
+
+  async people() {
+    for (const { slug, name, email, user_id } of await select('people', { order: 'slug' })) {
+      console.log(`${slug}  ${name}  ${email ?? 'не приглашён'}${user_id ? ', уже входил' : ''}`);
+    }
+  },
+
+  async invite(slug, email) {
+    check(/^\S+@\S+\.\S+$/.test(email ?? ''), 'Укажи почту Google');
+    const person = await findPerson(slug);
+    const address = email.toLowerCase();
+    // The account stays with the email it was created for, so a new email needs a new account
+    check(!person.user_id || person.email === address, `${person.name} уже входит с почтой ${person.email}. Сначала uninvite ${slug}`);
+    await patch('people', { id: `eq.${person.id}` }, { email: address });
+    console.log(`${person.name} может войти с почтой ${address}`);
+  },
+
+  async uninvite(slug) {
+    const person = await findPerson(slug);
+    await patch('people', { id: `eq.${person.id}` }, { email: null });
+    if (person.user_id) await api(`/auth/v1/admin/users/${person.user_id}`, { method: 'DELETE' });
+    console.log(`${person.name} больше не может войти. Работы и комментарии остались`);
   },
 };
 
