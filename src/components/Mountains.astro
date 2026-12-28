@@ -27,7 +27,6 @@ const { src, focus = 0.5 } = Astro.props;
     position: absolute;
     left: 0;
     bottom: 0;
-    image-rendering: pixelated;
   }
 
   img {
@@ -42,94 +41,16 @@ const { src, focus = 0.5 } = Astro.props;
 </style>
 
 <script>
-  const DOT = 2; // css px per dithered pixel
-  const NEIGHBORS = [[1, 0], [2, 0], [-1, 1], [0, 1], [1, 1], [0, 2]] as const;
+  import { mountDots } from '../scripts/dots';
 
   const root = document.querySelector<HTMLElement>('.mountains')!;
-  const canvas = root.querySelector('canvas')!;
-  const focus = Number(root.dataset.focus);
-
-  // createImageBitmap, unlike Image.decode(), does not wait for the tab to be painted
-  const response = await fetch(root.dataset.src!);
-  const picture = await createImageBitmap(await response.blob());
-
-  /** Draws the picture onto a cols x rows grid and returns how much ink each cell needs, 0..1 */
-  function inkAmounts(cols: number, rows: number) {
-    const ratio = picture.width / picture.height;
-    // fill the width, but stay tall enough on phones, where the sides are cropped instead
-    const drawH = Math.max(cols / ratio, rows);
-    const drawW = drawH * ratio;
-    const x = Math.min(0, Math.max(cols - drawW, cols / 2 - drawW * focus));
-
-    const grid = new OffscreenCanvas(cols, rows).getContext('2d', { willReadFrequently: true })!;
-    grid.imageSmoothingQuality = 'high';
-    grid.drawImage(picture, x, 0, drawW, drawH);
-    const { data } = grid.getImageData(0, 0, cols, rows);
-
-    const tones: number[] = [];
-    for (let i = 0; i < data.length; i += 4) if (data[i + 3]! > 200) tones.push(data[i]!);
-    tones.sort((a, b) => a - b);
-    const low = tones[Math.floor(tones.length * 0.02)] ?? 0;
-    const high = tones[Math.floor(tones.length * 0.98)] ?? 255;
-
-    const ink = new Float32Array(cols * rows);
-    for (let i = 0; i < ink.length; i++) {
-      if (data[i * 4 + 3]! < 128) continue;
-      const tone = Math.min(1, Math.max(0, (data[i * 4]! - low) / Math.max(high - low, 1)));
-      ink[i] = 0.08 + 0.85 * (1 - tone) ** 1.1;
-    }
-    return ink;
-  }
-
-  function drawDots(cols: number, rows: number) {
-    const ink = inkAmounts(cols, rows);
-    const inside = Uint8Array.from(ink, (value) => (value > 0 ? 1 : 0));
-    canvas.width = cols;
-    canvas.height = rows;
-    canvas.style.width = `${cols * DOT}px`;
-    canvas.style.height = `${rows * DOT}px`;
-    const context = canvas.getContext('2d', { willReadFrequently: true })!;
-    const image = context.createImageData(cols, rows);
-
-    // resolve the css colour to rgb through the canvas itself
-    context.fillStyle = getComputedStyle(root).color;
-    context.fillRect(0, 0, 1, 1);
-    const colour = context.getImageData(0, 0, 1, 1).data;
-
-    // Atkinson dithering
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const i = y * cols + x;
-        if (!inside[i]) continue;
-        const on = ink[i]! >= 0.5 ? 1 : 0;
-        if (on) image.data.set(colour, i * 4);
-        const error = (ink[i]! - on) / 8;
-        for (const [dx, dy] of NEIGHBORS) {
-          if (x + dx >= 0 && x + dx < cols && y + dy < rows) ink[(y + dy) * cols + x + dx]! += error;
-        }
-      }
-    }
-    context.putImageData(image, 0, 0);
-  }
-
-  let drawn = '';
-  function draw() {
-    const height = root.clientHeight * (root.clientWidth < 600 ? 0.55 : 0.66);
-    const cols = Math.ceil(root.clientWidth / DOT);
-    const rows = Math.ceil(height / DOT);
-    // the observer also fires for sizes that change nothing
-    const state = [cols, rows, devicePixelRatio].join();
-    if (state === drawn) return;
-    drawn = state;
-    drawDots(cols, rows);
-  }
-
-  draw();
-
-  let frame = 0;
-  const redraw = () => {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(draw);
-  };
-  new ResizeObserver(redraw).observe(root);
+  mountDots(root, root.dataset.src!, {
+    mode: 'dither',
+    shape: 'square',
+    size: 2,
+    gap: 0,
+    density: 1,
+    contrast: 1,
+    focus: Number(root.dataset.focus),
+  });
 </script>
