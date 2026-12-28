@@ -32,8 +32,11 @@ interface Entry {
   area: string;
   title: string;
   text: string;
-  hours: number;
-  note: string;
+  /** the part of its week this work took, 0 to 1 */
+  share: number;
+  /** the time itself is given to the team only */
+  hours?: number;
+  note?: string;
   items: Item[];
 }
 interface Material {
@@ -46,10 +49,12 @@ interface Task {
   title: string;
   text: string;
   area: string;
-  status: 'doing' | 'next' | 'waiting' | 'paused';
+  status: 'doing' | 'next' | 'waiting' | 'paused' | 'done';
   due: string;
   need: string;
-  hours: number;
+  source?: string;
+  /** ready answers, sent with one press */
+  answers?: string[];
 }
 type State = 'accepted' | 'changes' | null;
 interface Decision {
@@ -65,12 +70,13 @@ interface Base<Kind, Content> extends Decision {
   content: Content;
   /** when the text on the screen was published; only this version can be accepted */
   version: string | null;
-  /** previews only: what the client does not see yet */
+  /** previews and the team only: what the client does not see yet */
   draft?: 'new' | 'changed' | null;
 }
 type EntryRecord = Base<'entry', Entry> & { week: string };
 type MaterialRecord = Base<'material', Material>;
 type TaskRecord = Base<'task', Task>;
+type AnyRecord = EntryRecord | MaterialRecord | TaskRecord;
 interface Comment {
   id: string;
   record_id: string;
@@ -81,10 +87,14 @@ interface Comment {
   body: string;
   created_at: string;
   done_at: string | null;
+  /** written by the team, not by the client */
+  team: boolean;
 }
 interface Payment {
   status: 'not_ready' | 'ready' | 'paid';
+  /** the client gets the sum only while there is something to pay */
   amount: number | null;
+  hours: number | null;
   paid_by: string | null;
   paid_at: string | null;
 }
@@ -94,17 +104,21 @@ interface Week {
 }
 interface Project {
   project: string;
+  client: string;
+  team: string[];
   preview: boolean;
+  /** opened by the team's link: everything can be changed */
+  manage: boolean;
   weeks: Week[];
-  records: (EntryRecord | MaterialRecord | TaskRecord)[];
+  records: AnyRecord[];
   comments: Comment[];
   files: Record<string, string>;
 }
 interface Shot {
-  record: EntryRecord;
+  record: EntryRecord | MaterialRecord;
   item: ImageItem;
   /** renews the number of comments on the tile that opens this picture */
-  drawTile: () => void;
+  drawTile?: () => void;
 }
 
 const root = document.querySelector<HTMLElement>('#project')!;
@@ -116,18 +130,23 @@ let data: Project;
 // ---------- small helpers ----------
 
 type Child = Node | string | false | null | undefined;
+const present = (...children: Child[]) => children.filter((child): child is Node | string => Boolean(child));
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
-  props: Partial<Omit<HTMLElementTagNameMap[K], 'style'>> & { style?: string; [attribute: `aria-${string}`]: string } = {},
+  props: Partial<Omit<HTMLElementTagNameMap[K], 'style'>> & {
+    style?: string;
+    [attribute: `aria-${string}`]: string;
+    [attribute: `data-${string}`]: string;
+  } = {},
   ...children: Child[]
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   for (const [name, value] of Object.entries(props)) {
-    if (name === 'style' || name.startsWith('aria-')) node.setAttribute(name, String(value));
+    if (/^(style$|aria-|data-)/.test(name)) node.setAttribute(name, String(value));
     else Reflect.set(node, name, value);
   }
-  node.append(...children.filter((child): child is Node | string => Boolean(child)));
+  node.append(...present(...children));
   return node;
 }
 
@@ -138,10 +157,12 @@ const ICONS = {
   back: 'M15 5l-7 7 7 7',
   forward: 'M9 5l7 7-7 7',
   chevron: 'M5 9l7 7 7-7',
+  down: 'M12 4v15M6 13l6 6 6-6',
   close: 'M6 6l12 12M18 6L6 18',
   check: 'M5 12.5l4.5 4.5L19 7.5',
   outside: 'M8 16L17 7M9 7h8v8',
   comment: 'M4 5h16v11H11l-5 4v-4H4z',
+  tap: 'M9 11V4.5a1.5 1.5 0 0 1 3 0V10l5.5 1.2a2 2 0 0 1 1.5 2.3l-.9 4.8a2 2 0 0 1-2 1.7h-4a3 3 0 0 1-2.4-1.2L5.5 14a1.5 1.5 0 0 1 2.3-1.9L9 13',
 };
 function icon(name: keyof typeof ICONS) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -160,7 +181,14 @@ class Refusal extends Error {
   }
 }
 
+/** Something is written in another field and would be lost */
+class Unsent extends Error {}
+
+const CLIENT_ACTIONS = ['comment', 'accept', 'paid'];
+
 async function ask<T>(action: string, input: object = {}): Promise<T> {
+  // A look at the page as the client: its buttons are shown, but nothing is written
+  if (data?.preview && CLIENT_ACTIONS.includes(action)) throw new Refusal(403);
   // A plain string goes as text/plain, so the browser does not send a permission request first
   const response = await fetch(API, { method: 'POST', body: JSON.stringify({ action, key, ...input }) });
   if (!response.ok) throw new Refusal(response.status);
@@ -168,9 +196,10 @@ async function ask<T>(action: string, input: object = {}): Promise<T> {
 }
 
 function explain(error: unknown, special: Record<number, string> = {}) {
+  if (error instanceof Unsent) return 'Сначала отправьте или отмените то, что написано в другом поле';
   const status = error instanceof Refusal ? error.status : 0;
   if (special[status]) return special[status];
-  if (status === 403) return 'Это просмотр черновика. Комментарии и отметки работают по ссылке клиента';
+  if (status === 403) return 'Это просмотр. Ответы и отметки работают по ссылке клиента';
   if (status === 429) return 'Слишком много комментариев подряд. Подождите минуту и отправьте ещё раз';
   return 'Не отправилось. Проверьте интернет и попробуйте ещё раз';
 }
@@ -204,9 +233,11 @@ const captionOf = ({ caption }: ImageItem) => caption.replace(SERIES, 'Пост 
 
 const isEntry = (record: Project['records'][number]): record is EntryRecord => record.kind === 'entry';
 const entriesOf = (week: string) => data.records.filter(isEntry).filter((record) => record.week === week);
-const hoursIn = (week: string) => entriesOf(week).reduce((sum, { content }) => sum + content.hours, 0);
 const openComments = (record?: string) =>
   data.comments.filter((comment) => !comment.done_at && (!record || comment.record_id === record));
+const signOf = (person: string | null, at: string | null) =>
+  [person, at && dateOnlyFormat.format(new Date(at))].filter(Boolean).join(', ');
+const listFormat = new Intl.ListFormat('ru', { type: 'conjunction' });
 
 // The name is kept only in this browser, so it is typed once
 const rememberedName = () => {
@@ -270,10 +301,12 @@ function downloadButton(week: string | null, file: string, name: string, label: 
   return button;
 }
 
+const OUTSIDE = { target: '_blank', rel: 'noopener noreferrer' };
+
 function itemRows(week: string | null, items: Item[]) {
   return items.flatMap((item) => {
     if (item.type === 'link' && item.url.startsWith('https://')) {
-      return [el('p', {}, el('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, item.title))];
+      return [el('p', { className: 'file' }, el('a', { href: item.url, ...OUTSIDE }, item.title, icon('outside')))];
     }
     return item.type === 'file'
       ? [el('p', { className: 'file' }, downloadButton(week, item.file, item.name, item.name), el('span', { className: 'quiet' }, formatBytes(item.bytes)))]
@@ -283,10 +316,13 @@ function itemRows(week: string | null, items: Item[]) {
 
 // ---------- comments ----------
 
-function commentView(comment: Comment, index?: number, note?: string) {
+/** The team closes comments right where they are read; `after` renews what the page itself does not redraw */
+function commentView(comment: Comment, options: { index?: number; note?: string; after?: () => void } = {}) {
+  const { index, note, after } = options;
+  const isClosed = Boolean(comment.done_at) && !comment.team;
   return el(
     'li',
-    { className: comment.done_at ? 'comment done' : 'comment', tabIndex: -1 },
+    { className: isClosed ? 'comment done' : 'comment', tabIndex: -1 },
     index !== undefined && el('span', { className: 'mark', 'aria-hidden': 'true' }, String(index + 1)),
     el(
       'div',
@@ -295,15 +331,37 @@ function commentView(comment: Comment, index?: number, note?: string) {
         'p',
         { className: 'quiet' },
         `${comment.author}, ${momentFormat.format(new Date(comment.created_at))}`,
-        comment.done_at && el('span', { className: 'tag' }, 'сделано'),
+        isClosed && el('span', { className: 'tag' }, 'сделано'),
       ),
       note && el('p', { className: 'quiet' }, note),
       el('p', { className: 'body' }, comment.body),
+      data.manage && !comment.team && actionButton(isClosed ? 'Вернуть в работу' : 'Отметить сделанным', async () => {
+        await manage('done', { comment: comment.id, done: !isClosed });
+        after?.();
+      }, 'link'),
     ),
   );
 }
 
-/** A small form that always asks for a name; the action throws to show a problem */
+/** A button that does one thing at once and says when it has not worked */
+function actionButton(label: string, run: () => Promise<void>, className = 'button') {
+  const button = el('button', { type: 'button', className }, label);
+  const problem = el('p', { className: 'problem', role: 'alert' });
+  button.onclick = async () => {
+    button.disabled = true;
+    problem.textContent = '';
+    try {
+      await run();
+    } catch (error) {
+      problem.textContent = explain(error, { 409: 'Уже изменилось. Обновите страницу' });
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return el('span', { className: 'action' }, button, problem);
+}
+
+/** A small form for the client's words. The name is optional: the link itself already says who writes */
 function signedForm(options: {
   label: string;
   note?: string;
@@ -312,7 +370,7 @@ function signedForm(options: {
   problems?: Record<number, string>;
   onCancel: () => void;
 }) {
-  const author = el('input', { name: 'name', required: true, maxLength: 60, autocomplete: 'name', value: rememberedName() });
+  const author = el('input', { name: 'name', maxLength: 60, autocomplete: 'name', value: rememberedName() });
   const body = el('textarea', { name: 'comment', required: true, maxLength: 2000, rows: 4 });
   const send = el('button', { type: 'submit', className: 'button strong' }, options.label);
   const problem = el('p', { className: 'problem', role: 'alert' });
@@ -320,8 +378,8 @@ function signedForm(options: {
     'form',
     { className: 'form', noValidate: true },
     options.note && el('p', {}, options.note),
-    el('label', {}, 'Имя', author),
     options.withText && el('label', {}, 'Комментарий', body),
+    !data.manage && el('label', {}, 'Имя, можно не указывать', author),
     el('div', { className: 'actions' }, send, el('button', { type: 'button', className: 'button plain', onclick: options.onCancel }, 'Отменить')),
     problem,
   );
@@ -331,18 +389,18 @@ function signedForm(options: {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (send.disabled) return;
-    const name = author.value.trim();
-    if (!name || (options.withText && !body.value.trim())) {
-      problem.textContent = options.withText ? 'Напишите имя и комментарий' : 'Напишите имя';
-      (name ? body : author).focus();
+    if (options.withText && !body.value.trim()) {
+      problem.textContent = 'Напишите комментарий';
+      body.focus();
       return;
     }
     send.disabled = true;
     send.textContent = 'Отправляю…';
     problem.textContent = '';
+    const name = author.value.trim();
     try {
       await options.submit(name, body.value);
-      rememberName(name);
+      if (!data.manage) rememberName(name);
       body.value = '';
     } catch (error) {
       problem.textContent = explain(error, options.problems);
@@ -353,12 +411,12 @@ function signedForm(options: {
   });
   return {
     form,
-    focus: () => (author.value && options.withText ? body : author).focus(),
+    focus: () => (options.withText ? body : send).focus(),
     isDirty: () => Boolean(body.value.trim()),
   };
 }
 
-async function sendComment(record: EntryRecord | MaterialRecord, author: string, body: string, extra: object | null = null) {
+async function sendComment(record: AnyRecord, author: string, body: string, extra: object | null = null) {
   const { comment, ...state } = await ask<{ comment: Comment } & Decision>('comment', { record: record.id, author, body, ...extra });
   data.comments.push(comment);
   Object.assign(record, state);
@@ -396,27 +454,34 @@ function leaveViewer() {
   history.back();
 }
 
-function openViewer(shots: Shot[], start: number, startBefore = false) {
+/** A pair opens with both pictures side by side; a press on one of them opens it alone */
+type Look = 'pair' | 'before' | 'after';
+
+function openViewer(shots: Shot[], start: number) {
   let index = start;
   let dirty = () => false;
   const mayLeave = () => !dirty() || confirm(UNSENT);
   mayLeaveViewer = mayLeave;
   isLeaving = false;
 
-  function show(before = false, fresh?: Comment) {
+  function frame(record: Shot['record'], picture: Picture, inside: HTMLElement, ...marks: HTMLElement[]) {
+    // The small copy is already here and holds the place while the large one loads
+    filesOf(record.week).then((files) => {
+      if (files[picture.thumb]) inside.style.backgroundImage = `url("${files[picture.thumb]}")`;
+    }, () => {});
+    return el('div', { className: 'frame', style: `--w:${picture.size[0]};--h:${picture.size[1]}` }, inside, ...marks);
+  }
+
+  function show(look: Look = shots[index]!.item.before ? 'pair' : 'after', fresh?: Comment) {
     const shot = shots[index]!;
     const { record, item } = shot;
     const comments = commentsOn(shot);
+    const large = (picture: Picture) => image(record.week, picture.file, picture.size, captionOf(item), false);
     let draft: { x: number; y: number } | null = null;
     dirty = () => false;
 
-    const shown = before && item.before ? item.before : item.picture;
-    const draftMark = el('span', { className: 'mark draft', hidden: true }, String(comments.length + 1));
-    const hint = el('p', { className: 'quiet' }, before
-      ? 'Это старая версия. Комментарий можно оставить на картинке «после»'
-      : 'Нажмите на место на картинке, чтобы оставить комментарий');
-
-    const items = comments.map((comment, order) => commentView(comment, order));
+    const items = comments.map((comment, order) =>
+      commentView(comment, { index: order, after: () => show(look) }));
     const marks = comments.map((comment, order) =>
       el('button', {
         type: 'button',
@@ -437,70 +502,101 @@ function openViewer(shots: Shot[], start: number, startBefore = false) {
       node.addEventListener('blur', light(false));
     });
 
-    const surface = el('button', {
-      type: 'button',
-      className: 'surface',
-      'aria-label': before ? 'Показать картинку «после»' : 'Поставить метку. Стрелки двигают её',
-    }, image(record.week, shown.file, shown.size, captionOf(item), false));
-
-    const { form, focus, isDirty } = signedForm({
-      label: 'Отправить',
-      withText: true,
-      submit: async (author, body) => {
-        const comment = await sendComment(record, author, body, draft && { item: item.id, ...draft });
-        shot.drawTile();
-        show(false, comment);
-      },
-      onCancel: () => show(),
-    });
-    form.hidden = true;
-
-    const place = (x: number, y: number) => {
-      const limit = (value: number) => Math.round(Math.min(100, Math.max(0, value)) * 100) / 100;
-      draft = { x: limit(x), y: limit(y) };
-      draftMark.setAttribute('style', at(draft.x, draft.y));
-      draftMark.hidden = false;
-      form.hidden = false;
-      hint.hidden = true;
-      dirty = isDirty;
+    const stage = el('div', { className: 'stage' });
+    const talk: Child[] = [];
+    const turnTo = (next: Look) => {
+      if (look !== next && mayLeave()) show(next);
     };
-    surface.addEventListener('click', (event) => {
-      if (before) return show();
-      // detail is 0 when the button is pressed from the keyboard
-      if (event.detail === 0) {
-        if (draft) focus();
-        else place(50, 50);
-        return;
-      }
-      const box = surface.getBoundingClientRect();
-      place(((event.clientX - box.left) / box.width) * 100, ((event.clientY - box.top) / box.height) * 100);
-      focus();
-    });
-    surface.addEventListener('keydown', (event) => {
-      const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-      if (!step || !draft) return;
-      event.preventDefault();
-      event.stopPropagation();
-      place(draft.x + step[0]!, draft.y + step[1]!);
-    });
 
-    const version = (label: string, value: boolean) =>
-      el('button', {
+    if (look === 'pair') {
+      const half = (label: string, picture: Picture, next: Look, ...own: HTMLElement[]) =>
+        el(
+          'figure',
+          {},
+          el('figcaption', {}, label),
+          frame(record, picture, el('button', { type: 'button', className: 'surface open', 'aria-label': `Открыть крупно: ${label.toLowerCase()}`, onclick: () => show(next) }, large(picture)), ...own),
+        );
+      stage.classList.add('pair');
+      stage.append(half('До', item.before!, 'before'), half('После', item.picture, 'after', ...marks));
+      talk.push(
+        el('p', { className: 'quiet' }, 'Нажмите на картинку, чтобы открыть её крупно'),
+        el('button', { type: 'button', className: 'button strong', onclick: () => show('after') }, icon('comment'), 'Оставить комментарий'),
+      );
+    } else if (look === 'before') {
+      stage.append(frame(record, item.before!, el('div', { className: 'surface still' }, large(item.before!))));
+      talk.push(el('p', { className: 'quiet' }, 'Это прежняя версия. Комментарий можно оставить на картинке «После»'));
+    } else {
+      const hint = el('p', { className: 'hint' }, icon('tap'), 'Нажмите на место на картинке, чтобы оставить комментарий');
+      const draftMark = el('span', { className: 'mark draft', hidden: true }, String(comments.length + 1));
+      const surface = el('button', {
         type: 'button',
-        'aria-pressed': String(before === value),
-        onclick: () => {
-          if (before !== value && mayLeave()) show(value);
+        className: 'surface',
+        'aria-label': 'Поставить метку. Стрелки двигают её',
+      }, large(item.picture));
+      const { form, focus, isDirty } = signedForm({
+        label: 'Отправить',
+        withText: true,
+        submit: async (author, body) => {
+          const comment = await sendComment(record, author, body, draft && { item: item.id, ...draft });
+          shot.drawTile?.();
+          show('after', comment);
         },
-      }, label);
+        onCancel: () => show('after'),
+      });
+      form.hidden = true;
+
+      const place = (x: number, y: number) => {
+        const limit = (value: number) => Math.round(Math.min(100, Math.max(0, value)) * 100) / 100;
+        draft = { x: limit(x), y: limit(y) };
+        draftMark.setAttribute('style', at(draft.x, draft.y));
+        draftMark.hidden = false;
+        form.hidden = false;
+        hint.hidden = true;
+        dirty = isDirty;
+      };
+      surface.addEventListener('click', (event) => {
+        // detail is 0 when the button is pressed from the keyboard
+        if (event.detail === 0) {
+          if (draft) focus();
+          else place(50, 50);
+          return;
+        }
+        const box = surface.getBoundingClientRect();
+        place(((event.clientX - box.left) / box.width) * 100, ((event.clientY - box.top) / box.height) * 100);
+        focus();
+      });
+      surface.addEventListener('keydown', (event) => {
+        const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+        if (!step || !draft) return;
+        event.preventDefault();
+        event.stopPropagation();
+        place(draft.x + step[0]!, draft.y + step[1]!);
+      });
+      stage.append(hint, frame(record, item.picture, surface, ...marks, draftMark));
+      talk.push(form);
+    }
+
+    const version = (label: string, value: Look) =>
+      el('button', { type: 'button', 'aria-pressed': String(look === value), onclick: () => turnTo(value) }, label);
     const arrow = (label: string, sign: 'back' | 'forward', step: number) =>
       el('button', { type: 'button', className: 'square', disabled: !shots[index + step], onclick: () => go(step), 'aria-label': label }, icon(sign));
+    const shown = look === 'before' ? item.before! : item.picture;
+    const full = el('a', { className: 'button', ...OUTSIDE }, 'Полный размер', icon('outside'));
+    filesOf(record.week).then((files) => {
+      full.href = files[shown.original ?? shown.file] ?? '';
+      // The neighbours open at once
+      for (const near of [shots[index + 1], shots[index - 1]]) {
+        const address = near && files[near.item.picture.file];
+        if (address) new Image().src = address;
+      }
+    }, () => {});
 
     viewer.replaceChildren(
       el(
         'header',
         {},
         el('p', {}, `${index + 1} из ${shots.length}`),
-        item.before && el('div', { className: 'versions' }, version('До', true), version('После', false)),
+        item.before && el('div', { className: 'versions' }, version('Рядом', 'pair'), version('До', 'before'), version('После', 'after')),
         el(
           'div',
           { className: 'actions' },
@@ -509,33 +605,19 @@ function openViewer(shots: Shot[], start: number, startBefore = false) {
           el('button', { type: 'button', className: 'square', onclick: () => leaveViewer(), 'aria-label': 'Закрыть' }, icon('close')),
         ),
       ),
-      el(
-        'div',
-        { className: 'stage' },
-        el('div', { className: 'frame', style: `--w:${shown.size[0]};--h:${shown.size[1]}` }, surface, ...(before ? [] : [...marks, draftMark])),
-      ),
+      stage,
       el(
         'aside',
         {},
         el('div', {}, el('p', { className: 'title' }, record.content.title), item.caption && el('p', { className: 'quiet' }, captionOf(item))),
-        el('p', {}, downloadButton(record.week, shown.original ?? shown.file, shown.name, 'Скачать', 'button')),
         items.length > 0 && el('ol', { className: 'comments' }, ...items),
-        hint,
-        form,
+        ...talk,
+        look !== 'pair' && el('div', { className: 'actions' }, full, downloadButton(record.week, shown.original ?? shown.file, shown.name, 'Скачать', 'button')),
       ),
     );
     // The pressed button is gone, and without focus inside the dialog the arrow keys stop working
     viewer.focus();
     if (fresh) items[comments.findIndex(({ id }) => id === fresh.id)]?.focus();
-
-    // The small copy is already here and holds the place, the neighbours open at once
-    filesOf(record.week).then((files) => {
-      if (files[shown.thumb]) surface.style.backgroundImage = `url("${files[shown.thumb]}")`;
-      for (const near of [shots[index + 1], shots[index - 1]]) {
-        const address = near && files[near.item.picture.file];
-        if (address) new Image().src = address;
-      }
-    }, () => {});
   }
 
   function go(step: number) {
@@ -556,7 +638,7 @@ function openViewer(shots: Shot[], start: number, startBefore = false) {
   viewer.showModal();
   lockScroll();
   history.pushState({ viewer: true }, '');
-  show(startBefore);
+  show();
 }
 
 const isTyping = ({ target }: Event) =>
@@ -579,9 +661,6 @@ viewer.addEventListener('close', () => {
 
 // ---------- one piece of work ----------
 
-/** More pictures than this stay behind the last tile and open in the viewer */
-const TILES = 4;
-const TILES_ON_PHONE = 3;
 /** A picture may lose this much of itself to fill its place; otherwise it is shown whole */
 const MAX_CROP = 0.3;
 
@@ -590,16 +669,14 @@ const isWhole = ([width, height]: Size, place: number) => {
   return 1 - Math.min(ratio, 1 / ratio) > MAX_CROP;
 };
 
+/** Every picture of the work is on the page: a hidden one looks like work that was not handed over */
 function galleryView(record: EntryRecord, shots: Shot[]) {
   const pictures = record.content.items.filter((item) => item.type === 'image');
   if (!pictures.length) return null;
   const isSeries = pictures.every((item) => SERIES.test(item.caption));
-  const first = shots.length;
 
-  /** One tile may stand for several pictures: it opens the first of them and counts comments on all */
-  const tile = (own: ImageItem[], options: { caption?: string; more?: number }) => {
-    const [item] = own;
-    const index = first + pictures.indexOf(item!);
+  const tile = (item: ImageItem) => {
+    const index = shots.length;
     const badge = el('span', { className: 'badge' });
     const picture = (shown: Picture, label?: string) =>
       el(
@@ -611,49 +688,34 @@ function galleryView(record: EntryRecord, shots: Shot[]) {
     const button = el(
       'button',
       { type: 'button', className: 'tile', onclick: () => openViewer(shots, index) },
-      item!.before && picture(item!.before, 'до'),
-      picture(item!.picture, item!.before && 'после'),
-      Boolean(options.more) && el('span', { className: 'more' }, `+${options.more}`),
+      item.before && picture(item.before, 'до'),
+      picture(item.picture, item.before && 'после'),
       badge,
     );
     const drawTile = () => {
-      const count = data.comments.filter((comment) => comment.record_id === record.id && own.some(({ id }) => id === comment.item)).length;
+      const count = commentsOn({ record, item }).length;
       badge.hidden = !count;
       badge.replaceChildren(icon('comment'), String(count));
-      const name = options.more ? `ещё ${plural(options.more, 'картинка', 'картинки', 'картинок')}` : options.caption || 'картинка';
-      button.setAttribute('aria-label', `Открыть: ${name}${count ? `, комментариев: ${count}` : ''}`);
+      button.setAttribute('aria-label', `Открыть: ${captionOf(item) || 'картинка'}${count ? `, комментариев: ${count}` : ''}`);
     };
-    for (const one of own) shots[first + pictures.indexOf(one)] = { record, item: one, drawTile };
+    shots.push({ record, item, drawTile });
     drawTile();
-    return el('figure', {}, button, !options.more && options.caption && el('figcaption', {}, options.caption));
+    return el('figure', {}, button, !isSeries && item.caption && el('figcaption', {}, item.caption));
   };
 
-  // Frames of one post stand behind its cover, as they do on Instagram
-  if (isSeries) {
-    const posts = Map.groupBy(pictures, (item) => item.caption.split('.')[0]!);
-    return el(
-      'div',
-      { className: 'gallery series' },
-      ...[...posts].map(([post, frames]) =>
-        tile(frames, { caption: frames.length > 1 ? `Пост ${post}, ${plural(frames.length, 'кадр', 'кадра', 'кадров')}` : `Пост ${post}` })),
-    );
-  }
-  // On a phone a pair takes the whole width, so it counts as a row
-  const limit = pictures.some((item) => item.before) && matchMedia('(width <= 600px)').matches ? TILES_ON_PHONE : TILES;
-  const isLong = pictures.length > limit;
-  const shown = isLong ? pictures.slice(0, limit - 1) : pictures;
-  const rest = pictures.slice(shown.length);
+  if (!isSeries) return el('div', { className: 'gallery' }, ...pictures.map(tile));
+  const posts = Map.groupBy(pictures, (item) => item.caption.split('.')[0]!);
   return el(
     'div',
-    { className: 'gallery' },
-    ...shown.map((item) => tile([item], { caption: item.caption })),
-    isLong && tile(rest, { more: rest.length }),
+    { className: 'posts' },
+    ...[...posts].map(([post, frames]) =>
+      el('section', {}, el('h6', {}, `Пост ${post}`), el('div', { className: 'gallery frames' }, ...frames.map(tile)))),
   );
 }
 
-const draftTag = (record: { draft?: 'new' | 'changed' | null }) =>
-  // When nothing is published yet, a mark on every piece says nothing
-  record.draft && data.records.some((one) => one.draft !== 'new') &&
+const draftTag = (record: AnyRecord) =>
+  // The team has buttons for this, and when nothing is published yet a mark on every piece says nothing
+  !data.manage && record.draft && data.records.some((one) => one.draft !== 'new') &&
   el('span', { className: 'tag' }, record.draft === 'new' ? 'черновик' : 'правка в черновике');
 
 /** Comments and the client's decision under a piece of work or a material */
@@ -680,37 +742,36 @@ function talkView(record: EntryRecord | MaterialRecord, isSettled = false) {
         withText: true,
         submit: async (author, body) => void (await sendComment(record, author, body, { changes: true })),
       });
-    const accept = () => {
+    const accept = async () => {
       if (left) {
         slot.replaceChildren(el('p', { className: 'problem' }, `Принять можно, когда закрыты все комментарии. Осталось: ${left}`));
         return;
       }
-      openForm({
-        label: 'Принять работу',
-        submit: async (author) => {
-          Object.assign(record, await ask<Decision>('accept', { record: record.id, version: record.version, author }));
-          redraw(record.id);
-        },
-        problems: { 409: 'Работу обновили или появился новый комментарий. Обновите страницу' },
-      });
+      try {
+        Object.assign(record, await ask<Decision>('accept', { record: record.id, version: record.version, author: rememberedName() }));
+        redraw(record.id);
+      } catch (error) {
+        slot.replaceChildren(el('p', { className: 'problem' }, explain(error, { 409: 'Работу обновили или появился новый комментарий. Обновите страницу' })));
+      }
     };
 
     const isDecided = isWork && record.state !== null;
-    const who = [record.state_by, record.state_at && dateOnlyFormat.format(new Date(record.state_at))].filter(Boolean).join(', ');
-    const canDecide = isWork && (!isSettled || isDecided);
+    const who = signOf(record.state_by, record.state_at);
+    // Only the client accepts the work, the team sees the answer
+    const canDecide = isWork && !data.manage && (!isSettled || isDecided);
     actions.append(
-      ...[
+      ...present(
         isDecided && (record.state === 'accepted'
           ? el('span', { className: 'done' }, icon('check'), `Принято${who && `, ${who}`}`)
           : el('span', { className: 'tag' }, 'Есть правки')),
         canDecide && record.state !== 'accepted' && el('button', { type: 'button', className: 'button', onclick: accept }, 'Принять'),
         canDecide && record.state === null && el('button', { type: 'button', className: 'button', onclick: requestChanges }, 'Есть правки'),
-        el('button', { type: 'button', className: 'button plain', onclick: comment }, icon('comment'), 'Комментарий'),
-      ].filter((one) => one !== false),
+        el('button', { type: 'button', className: 'button plain', onclick: comment }, icon('comment'), data.manage && own.length ? 'Ответить' : 'Комментарий'),
+      ),
     );
     node.replaceChildren(
       ...(own.length
-        ? [el('ol', { className: 'comments' }, ...own.map((one) => commentView(one, undefined, one.item ? 'К картинке, которой здесь больше нет' : undefined)))]
+        ? [el('ol', { className: 'comments' }, ...own.map((one) => commentView(one, one.item ? { note: 'К картинке, которой здесь больше нет' } : {})))]
         : []),
       actions,
       slot,
@@ -727,12 +788,221 @@ function entryView(record: EntryRecord, shots: Shot[], isPaid: boolean) {
     'article',
     { className: 'work', id: `record-${record.id}` },
     el('h5', {}, title, draftTag(record)),
-    el('p', { className: 'hours' }, hours > 0 ? formatHours(hours) : note),
+    hours !== undefined && el('p', { className: 'hours' }, hours > 0 ? formatHours(hours) : note),
     text && el('p', { className: 'text' }, text),
-    el('p', { className: 'quiet' }, [record.person, day ? dayFormat.format(new Date(day)) : 'за неделю', hours > 0 && note].filter(Boolean).join(', ')),
+    el('p', { className: 'quiet' }, [record.person, day ? dayFormat.format(new Date(day)) : 'за неделю'].join(', ')),
     ...itemRows(record.week, items),
     galleryView(record, shots),
     talkView(record, isPaid),
+    data.manage && controlsView(record),
+  );
+}
+
+// ---------- what only the team sees ----------
+
+/** Some text is typed and not sent; redrawing the page would lose it */
+const hasUnsent = (except?: HTMLElement) =>
+  [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('textarea, .controls input')].some((field) =>
+    field.value.trim() !== field.defaultValue.trim() && field.checkVisibility() && !except?.contains(field));
+
+/** The answer to a change is the whole fresh page, so the screen always shows what is stored */
+async function manage(action: string, input: object, own?: HTMLElement) {
+  if (hasUnsent(own)) throw new Unsent();
+  data = await ask<Project>(action, input);
+  draw();
+}
+
+/** The function takes a limited number of records at a time */
+async function publish(records: AnyRecord[], own?: HTMLElement) {
+  // The sum of a paid week stays as it was paid
+  const paid = data.weeks.filter(({ from, payment }) =>
+    payment?.status === 'paid' && records.some(({ week }) => week === from) && entriesOf(from).some(({ draft }) => draft !== 'new'));
+  const names = listFormat.format(paid.map(({ from }) => formatWeek(from)));
+  if (paid.length && !confirm(`Уже оплачено: ${names}. Если в этих работах менялись часы, сумма не пересчитается. Показать клиенту?`)) return;
+  for (let from = 0; from < records.length; from += 300) {
+    await manage('publish', { records: records.slice(from, from + 300).map(({ id }) => id) }, own);
+  }
+}
+
+const STATUSES = { doing: 'В работе', next: 'Дальше', waiting: 'Ждём клиента', paused: 'На паузе', done: 'Закрыта' };
+
+function editForm(record: AnyRecord, onCancel: () => void) {
+  const line = (name: string, label: string, value: string, limit: number, rows = 1) =>
+    el('label', {}, label, rows > 1
+      ? el('textarea', { name, rows, maxLength: limit, defaultValue: value })
+      : el('input', { name, maxLength: limit, defaultValue: value }));
+  const { kind, content } = record;
+  const status = el('select', { name: 'status' }, ...Object.entries(STATUSES).map(([value, label]) =>
+    el('option', { value, selected: kind === 'task' && content.status === value }, label)));
+  const fields = {
+    entry: () => {
+      const { title, text, area, hours = 0 } = content as Entry;
+      return [
+        line('title', 'Название', title, 200),
+        line('text', 'Что сделано', text, 3000, 4),
+        line('area', 'Направление', area, 60),
+        el('label', {}, 'Часы', el('input', { name: 'hours', inputMode: 'decimal', defaultValue: numberFormat.format(hours) })),
+      ];
+    },
+    material: () => {
+      const { title, note } = content as Material;
+      return [line('title', 'Название', title, 100), line('note', 'Подпись', note, 200)];
+    },
+    task: () => {
+      const { title, text, need, due } = content as Task;
+      return [
+        line('title', 'Название', title, 200),
+        line('text', 'Подробности', text, 1000, 4),
+        el('label', {}, 'Статус', status),
+        line('need', `Что нужно от ${data.client}`, need, 300),
+        line('due', 'Срок', due, 100),
+      ];
+    },
+  }[kind]();
+
+  const problem = el('p', { className: 'problem', role: 'alert' });
+  const send = el('button', { type: 'submit', className: 'button strong' }, 'Сохранить');
+  const form = el(
+    'form',
+    { className: 'form', noValidate: true },
+    ...fields,
+    el('div', { className: 'actions' }, send, el('button', { type: 'button', className: 'button plain', onclick: onCancel }, 'Отменить')),
+    problem,
+  );
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (send.disabled) return;
+    const { hours, ...rest } = Object.fromEntries(new FormData(form)) as Record<string, string>;
+    const time = hours === undefined ? undefined : Number(hours.trim().replace(',', '.') || 0);
+    send.disabled = true;
+    problem.textContent = '';
+    try {
+      await manage('save', { record: record.id, fields: { ...rest, ...(time !== undefined && { hours: time }) } }, form);
+    } catch (error) {
+      problem.textContent = explain(error, { 400: 'Проверьте: название не пустое, часы числом от 0 до 100' });
+      send.disabled = false;
+    }
+  });
+  return form;
+}
+
+/** A closed task is of no use to the client, who has never seen it */
+const isClosed = (record: AnyRecord) => record.kind === 'task' && record.content.status === 'done';
+
+/** Whether the client sees this record, and the buttons to change it */
+function controlsView(record: AnyRecord) {
+  const node = el('div', { className: 'controls' });
+  const draw = () => {
+    const { draft } = record;
+    const isSeen = draft !== 'new';
+    const canShow = draft && (isSeen || !isClosed(record));
+    node.replaceChildren(
+      el('span', { className: isSeen ? 'seen' : 'unseen' }, { new: 'Клиент не видит', changed: 'Клиент видит прежний вариант', seen: 'Клиент видит' }[draft ?? 'seen']),
+      ...present(
+        canShow && actionButton(draft === 'new' ? 'Показать' : 'Показать новый', () => publish([record]), 'link'),
+        isSeen && actionButton('Скрыть', () => manage('hide', { record: record.id }), 'link'),
+        el('button', { type: 'button', className: 'link', onclick: edit }, 'Изменить'),
+      ),
+    );
+  };
+  const edit = () => {
+    const form = editForm(record, draw);
+    node.replaceChildren(form);
+    form.querySelector('input')?.focus();
+  };
+  draw();
+  return node;
+}
+
+/** The team's block under a week: show it to the client, say it can be paid */
+function weekControls(week: Week, records: EntryRecord[]) {
+  const { payment } = week;
+  const waiting = records.filter((record) => record.draft);
+  const setPayment = (status: 'ready' | 'not_ready') => () => manage('pay', { week: week.from, status, shown: payment?.status });
+  const takeBack = async () => {
+    if (confirm('Снять отметку «Оплачено»? Клиент снова увидит неделю к оплате')) await setPayment('ready')();
+  };
+  return el(
+    'div',
+    { className: 'week-pay' },
+    payment && payment.amount !== null && el('p', {}, [formatMoney(payment.amount), payment.hours !== null && formatHours(payment.hours)].filter(Boolean).join(', ')),
+    waiting.length > 0 && actionButton(`Показать неделю клиенту (${waiting.length})`, () => publish(waiting), 'button strong'),
+    payment?.status === 'not_ready' && actionButton('Готово к оплате', setPayment('ready')),
+    payment?.status === 'ready' && actionButton('Ещё не готово к оплате', setPayment('not_ready')),
+    payment?.status === 'paid' && el('p', { className: 'quiet' }, `Оплату отметил ${signOf(payment.paid_by, payment.paid_at)}`),
+    payment?.status === 'paid' && actionButton('Снять отметку', takeBack, 'link'),
+  );
+}
+
+/** Which look is on the screen: the team can see the page as the client will */
+async function look(as?: 'client') {
+  if (hasUnsent()) throw new Unsent();
+  data = await ask<Project>('open', as && { as });
+  draw();
+}
+
+function openLinks() {
+  const body = el('div', { 'aria-live': 'polite' }, el('p', { className: 'quiet' }, 'Загружаю…'));
+  const draw = async (input: object = {}) => {
+    const { links, key: fresh } = await ask<{ links: { id: string; week: string | null; created_at: string }[]; key?: string }>('links', input);
+    const address = fresh && `${location.origin}${location.pathname}#${fresh}`;
+    const copy = el('button', { type: 'button', className: 'button strong' }, 'Скопировать');
+    copy.onclick = async () => {
+      await navigator.clipboard.writeText(address!);
+      copy.textContent = 'Скопировано';
+    };
+    const disable = (id: string) => async () => {
+      if (confirm('Отключить ссылку? По ней больше ничего не откроется')) await draw({ disable: id });
+    };
+    body.replaceChildren(
+      ...present(
+        address && el(
+          'div',
+          { className: 'fresh' },
+          el('p', {}, 'Новая ссылка. Сохраните её сейчас, второй раз она не показывается'),
+          el('input', { value: address, readOnly: true, 'aria-label': 'Ссылка для клиента', onfocus: ({ target }) => (target as HTMLInputElement).select() }),
+          copy,
+        ),
+        links.length > 0 && el('ul', {}, ...links.map(({ id, week, created_at }) =>
+          el(
+            'li',
+            { className: 'row' },
+            el('span', {}, `${week ? `Неделя ${formatWeek(week)}` : 'Весь проект'}, создана ${dateOnlyFormat.format(new Date(created_at))}`),
+            actionButton('Отключить', disable(id), 'link'),
+          ))),
+        !links.length && el('p', {}, 'Ссылки для клиента ещё нет'),
+        !address && actionButton('Создать ссылку', () => draw({ create: true }), 'button strong'),
+      ),
+    );
+  };
+  openPanel('Ссылка для клиента', el('p', { className: 'quiet' }, 'По ней открывается только то, что вы показали клиенту. Управления там нет'), body);
+  draw().catch((error) => body.replaceChildren(el('p', { className: 'problem' }, explain(error))));
+}
+
+function topBar() {
+  if (data.preview) {
+    return el(
+      'div',
+      { className: 'preview' },
+      el('p', {}, isTeam ? 'Так клиент увидит страницу, когда всё показано' : 'Просмотр черновика'),
+      isTeam && actionButton('Вернуться к управлению', () => look()),
+    );
+  }
+  if (!data.manage) return null;
+  const meant = data.records.filter((record) => record.draft !== 'new' || !isClosed(record));
+  const waiting = meant.filter((record) => record.draft);
+  const seen = meant.filter((record) => record.draft !== 'new').length;
+  const total = meant.length;
+  const showAll = async () => {
+    if (confirm(`Показать клиенту всё: ${plural(waiting.length, 'запись', 'записи', 'записей')}? Он увидит их сразу`)) await publish(waiting);
+  };
+  return el(
+    'div',
+    { className: 'preview' },
+    el('p', {}, el('b', {}, 'Управление. '), !seen ? 'Клиент пока ничего не видит' : waiting.length ? `Клиент видит ${seen} из ${total}` : 'Клиент видит всё'),
+    waiting.length > 0 && actionButton(`Показать всё клиенту (${waiting.length})`, showAll),
+    actionButton('Посмотреть как клиент', () => look('client')),
+    el('button', { type: 'button', className: 'button', onclick: openLinks }, 'Ссылка для клиента'),
   );
 }
 
@@ -747,21 +1017,21 @@ function listAreas() {
   const dated = data.records.filter(isEntry).toSorted((a, b) => (a.content.day ?? a.week).localeCompare(b.content.day ?? b.week));
   const tasks = data.records.filter((record) => record.kind === 'task');
   coloured = [...new Set([...dated, ...tasks].map((record) => record.content.area))];
-  const total = (area: string) => dated.reduce((sum, { content }) => sum + (content.area === area ? content.hours : 0), 0);
+  const total = (area: string) => dated.reduce((sum, { content }) => sum + (content.area === area ? content.share : 0), 0);
   areas = coloured.toSorted((a, b) => total(b) - total(a));
 }
 const areaClass = (area: string) => {
   const index = coloured.indexOf(area);
   return `area-${index >= 0 && index < COLOURS ? index + 1 : 'other'}`;
 };
-const areaLabel = (area: string, ...rest: Child[]) => el('span', { className: `area ${areaClass(area)}` }, area, ...rest);
+const areaLabel = (area: string) => el('span', { className: `area ${areaClass(area)}` }, area);
 
-/** Areas of these works with their hours, always in the same order */
-function hoursByArea(records: EntryRecord[]) {
+/** These works by area, always in the same order */
+function byArea(records: EntryRecord[]) {
   const groups = Map.groupBy(records, (record) => record.content.area);
   return areas.flatMap((area) => {
     const own = groups.get(area);
-    return own ? [{ area, records: own, hours: own.reduce((sum, { content }) => sum + content.hours, 0) }] : [];
+    return own ? [{ area, records: own, share: own.reduce((sum, { content }) => sum + content.share, 0) }] : [];
   });
 }
 
@@ -779,12 +1049,12 @@ function moneyView(draw: (node: HTMLElement) => void, className: string, tag: 'd
   return node;
 }
 
-/** The button that marks a week as paid; asks for a name in its own place */
-function payButton(week: Week, className = 'button') {
+/** The button that marks a week as paid; asks once more in its own place */
+function payButton(week: Week) {
   const slot = el('div', { className: 'pay' });
   const { payment } = week;
   if (!payment) return slot;
-  const draw = () => slot.replaceChildren(el('button', { type: 'button', className, onclick: confirmPaid }, 'Оплатил'));
+  const draw = () => slot.replaceChildren(el('button', { type: 'button', className: 'button strong', onclick: confirmPaid }, 'Оплатил'));
   const confirmPaid = () => {
     const { form, focus } = signedForm({
       label: 'Да, оплачено',
@@ -803,17 +1073,89 @@ function payButton(week: Week, className = 'button') {
   draw();
   return slot;
 }
-const isPayable = (week: Week) => week.payment?.status === 'ready' && week.payment.amount !== null;
+const isPayable = (week: Week) => week.payment?.status === 'ready' && Boolean(week.payment.amount);
 
 // ---------- now: what we wait for, what is in work ----------
 
+/** The client's answers to a request and the field for one more */
+function answerView(record: TaskRecord, canAnswer: boolean) {
+  const node = el('div', { className: 'answer' });
+  const draw = (isWriting = false) => {
+    const own = data.comments.filter((comment) => comment.record_id === record.id);
+    const hasAnswer = own.some((comment) => !comment.team && !comment.done_at);
+    const body = el('textarea', { rows: 1, maxLength: 2000, placeholder: 'Напишите ответ', 'aria-label': `Ответ: ${record.content.need || record.content.title}` });
+    const author = el('input', { name: 'name', maxLength: 60, autocomplete: 'name', value: rememberedName() });
+    const problem = el('p', { className: 'problem', role: 'alert' });
+    const buttons: HTMLButtonElement[] = [];
+    const send = async (text: string) => {
+      if (!text.trim()) {
+        body.focus();
+        return;
+      }
+      for (const button of buttons) button.disabled = true;
+      problem.textContent = '';
+      try {
+        const name = author.value.trim();
+        await sendComment(record, name, text);
+        if (!data.manage) rememberName(name);
+      } catch (error) {
+        problem.textContent = explain(error);
+        for (const button of buttons) button.disabled = false;
+      }
+    };
+    const button = (label: string, className: string, onclick: () => void) => {
+      const one = el('button', { type: 'button', className, onclick }, label);
+      buttons.push(one);
+      return one;
+    };
+    const { answers = [] } = record.content;
+    const isOpen = canAnswer && (isWriting || (!hasAnswer && !data.manage));
+    const form = isOpen && el(
+      'div',
+      { className: 'answer-form' },
+      !data.manage && answers.length > 0 && el('div', { className: 'actions' }, ...answers.map((answer) => button(answer, 'button', () => send(answer)))),
+      body,
+      // The name is asked for only when somebody writes
+      !data.manage && el('label', {}, 'Имя, можно не указывать', author),
+      el('div', { className: 'actions' }, button('Отправить ответ', 'button strong', () => send(body.value))),
+      problem,
+    );
+    node.replaceChildren(
+      ...present(
+        own.length > 0 && el('ol', { className: 'comments' }, ...own.map((comment) => commentView(comment))),
+        hasAnswer && !data.manage && el('p', { className: 'got' }, icon('check'), 'Ответ получен, разбираемся'),
+        form,
+        canAnswer && !isOpen && el('button', { type: 'button', className: 'link', onclick: () => draw(true) }, data.manage ? 'Написать клиенту' : 'Дополнить ответ'),
+      ),
+    );
+    if (isWriting) body.focus();
+  };
+  drawers.set(record.id, () => draw());
+  draw();
+  return node;
+}
+
 function asksView(tasks: TaskRecord[]) {
+  // Made once: a half-written answer survives when the payment above it is redrawn
+  const asks = tasks.map((record) => {
+    const { title, text, need, source } = record.content;
+    return el(
+      'li',
+      { id: `record-${record.id}` },
+      el('p', { className: 'ask' }, need || title, draftTag(record)),
+      need && el('p', {}, title),
+      text && el('p', { className: 'text' }, text),
+      source && el('p', { className: 'quiet' }, source),
+      answerView(record, true),
+      data.manage && controlsView(record),
+    );
+  });
   return moneyView((node) => {
     const payable = data.weeks.filter(isPayable);
     const count = payable.length + tasks.length;
     node.classList.toggle('empty', !count);
     node.replaceChildren(
-      el('h2', {}, count ? 'Нужно от вас' : 'Сейчас от вас ничего не нужно'),
+      el('h2', {}, count ? `Ждём от ${data.client}` : `Сейчас от ${data.client} ничего не нужно`),
       count > 0 && el(
         'ul',
         {},
@@ -822,20 +1164,10 @@ function asksView(tasks: TaskRecord[]) {
             'li',
             {},
             el('p', { className: 'ask' }, `Оплатить ${formatMoney(week.payment!.amount!)}`),
-            el('p', {}, `Неделя ${formatWeek(week.from)}, ${formatHours(hoursIn(week.from))}`),
-            payButton(week, 'button strong'),
+            el('p', {}, `Неделя ${formatWeek(week.from)}${data.manage ? `, ${formatHours(week.payment!.hours!)}` : ''}`),
+            !data.manage && payButton(week),
           )),
-        ...tasks.map((record) => {
-          const { title, text, need, status } = record.content;
-          return el(
-            'li',
-            {},
-            el('p', { className: 'ask' }, need || title, draftTag(record)),
-            need && el('p', {}, title),
-            // Details matter where nothing moves without an answer; elsewhere they only make the list longer
-            status === 'waiting' && text && el('p', { className: 'quiet' }, text),
-          );
-        }),
+        ...asks,
       ) || '',
     );
   }, 'asks');
@@ -843,57 +1175,60 @@ function asksView(tasks: TaskRecord[]) {
 
 const TASK_GROUPS = [['doing', 'Сейчас в работе'], ['next', 'Дальше'], ['paused', 'На паузе']] as const;
 
+function taskView(record: TaskRecord) {
+  const { title, text, area, due, source } = record.content;
+  return el(
+    'li',
+    { id: `record-${record.id}` },
+    el('p', { className: 'title' }, title, draftTag(record)),
+    text && el('p', { className: 'text' }, text),
+    el('p', { className: 'quiet' }, area && areaLabel(area), el('span', {}, `Делает ${record.person}`), due && el('span', {}, due), source && el('span', {}, source)),
+    answerView(record, false),
+    data.manage && controlsView(record),
+  );
+}
+
 function tasksView(tasks: TaskRecord[]) {
-  return TASK_GROUPS.flatMap(([status, label]) => {
-    const own = tasks.filter((record) => record.content.status === status);
-    if (!own.length) return [];
-    return [
-      el(
-        'div',
-        { className: 'tasks' },
-        el('h2', {}, label),
-        el('ul', {}, ...own.map((record) => {
-          const { title, text, area, due, hours } = record.content;
-          return el(
-            'li',
-            {},
-            el('p', { className: 'title' }, title, draftTag(record)),
-            text && el('p', { className: 'text' }, text),
-            el('p', { className: 'quiet' }, area && areaLabel(area), [hours > 0 && `около ${formatHours(hours)}`, due].filter(Boolean).join(', ')),
-          );
-        })),
-      ),
-    ];
-  });
+  const own = (status: Task['status']) => tasks.filter((record) => record.content.status === status);
+  const closed = own('done');
+  return [
+    ...TASK_GROUPS.flatMap(([status, label]) =>
+      own(status).length ? [el('div', { className: 'tasks' }, el('h2', {}, label), el('ul', {}, ...own(status).map(taskView)))] : []),
+    data.manage && closed.length > 0 && el('details', { className: 'tasks' }, el('summary', {}, `Закрытые задачи (${closed.length})`), el('ul', {}, ...closed.map(taskView))),
+  ];
 }
 
 // ---------- done: weeks ----------
 
-/** A week is a row with a bar: its length is the time, its colours are the areas. The row opens the works */
-function weekView(week: Week, longest: number, isOnly: boolean) {
+/** Weeks the reader has opened stay open when the page is drawn again */
+const openWeeks = new Set<string>();
+
+/** A week is a row with a bar: its colours show what the week went to. The row opens the works */
+function weekView(week: Week, isOnly: boolean) {
   const records = entriesOf(week.from);
-  const total = hoursIn(week.from);
-  const groups = hoursByArea(records);
+  const groups = byArea(records);
   const id = `week-${week.from}`;
   const body = el('div', { className: 'week-body', id, hidden: true });
+  const hasShares = groups.some(({ share }) => share > 0);
 
   const bar = el(
     'span',
-    { className: 'bar', 'aria-hidden': 'true', style: `--share:${longest ? total / longest : 0}` },
-    ...groups.filter(({ hours }) => hours > 0).map(({ area, hours }) =>
-      el('span', { className: areaClass(area), style: `flex-grow:${hours}`, title: `${area}, ${formatHours(hours)}` })),
+    { className: 'bar', 'aria-hidden': 'true' },
+    ...groups.filter(({ share }) => share > 0 || !hasShares).map(({ area, share }) =>
+      el('span', { className: areaClass(area), style: `flex-grow:${share || 1}`, 'data-name': area })),
   );
   const row = el(
     'button',
     { type: 'button', className: 'week-row', 'aria-expanded': 'false', 'aria-controls': id },
     el('span', { className: 'period' }, formatWeek(week.from)),
-    el('span', { className: 'total' }, formatHours(total)),
     bar,
     week.payment && moneyView((node) => {
       const { status, amount } = week.payment!;
       node.replaceChildren(
-        el('span', { className: 'amount' }, amount === null ? '' : formatMoney(amount)),
-        el('span', { className: { paid: 'done', ready: 'tag yours', not_ready: 'quiet' }[status] }, status === 'paid' && icon('check'), PAYMENT_LABELS[status]),
+        data.manage && amount !== null ? el('span', { className: 'amount' }, formatMoney(amount)) : '',
+        data.manage || status !== 'not_ready'
+          ? el('span', { className: { paid: 'done', ready: 'tag yours', not_ready: 'quiet' }[status] }, status === 'paid' && icon('check'), PAYMENT_LABELS[status])
+          : '',
       );
     }, 'money', 'span'),
     icon('chevron'),
@@ -903,11 +1238,11 @@ function weekView(week: Week, longest: number, isOnly: boolean) {
     if (!body.childElementCount) {
       const shots: Shot[] = [];
       body.append(
-        ...groups.toSorted((a, b) => b.hours - a.hours).map(({ area, records: own, hours }) =>
+        ...groups.toSorted((a, b) => b.share - a.share).map(({ area, records: own }) =>
           el(
             'section',
             { className: 'group' },
-            el('h4', {}, areaLabel(area), hours > 0 && el('span', { className: 'quiet' }, formatHours(hours))),
+            el('h4', {}, areaLabel(area)),
             el(
               'div',
               {},
@@ -917,19 +1252,20 @@ function weekView(week: Week, longest: number, isOnly: boolean) {
             ),
           )),
       );
-      if (week.payment) {
+      if (data.manage) body.append(weekControls(week, records));
+      else if (week.payment) {
         body.append(moneyView((node) => {
           const { status, paid_by, paid_at } = week.payment!;
-          const who = [paid_by, paid_at && dateOnlyFormat.format(new Date(paid_at))].filter(Boolean).join(', ');
-          node.replaceChildren(...[
+          node.replaceChildren(...present(
             isPayable(week) && el('p', {}, `К оплате ${formatMoney(week.payment!.amount!)}`),
-            isPayable(week) && payButton(week, 'button strong'),
-            status === 'paid' && who && el('p', { className: 'quiet' }, `Оплату отметил ${who}`),
-          ].filter((one) => typeof one === 'object'));
+            isPayable(week) && payButton(week),
+            status === 'paid' && paid_at && el('p', { className: 'quiet' }, `Оплату отметил ${signOf(paid_by, paid_at)}`),
+          ));
           node.hidden = !node.childElementCount;
         }, 'week-pay'));
       }
     }
+    openWeeks.add(week.from);
     body.hidden = false;
     row.setAttribute('aria-expanded', 'true');
   };
@@ -937,6 +1273,7 @@ function weekView(week: Week, longest: number, isOnly: boolean) {
     if (body.hidden) open();
     else {
       // The week stays on the page, so an unsent comment in it is not lost
+      openWeeks.delete(week.from);
       body.hidden = true;
       row.setAttribute('aria-expanded', 'false');
     }
@@ -947,49 +1284,70 @@ function weekView(week: Week, longest: number, isOnly: boolean) {
 
 // ---------- materials ----------
 
+/** Longer lists of files are folded: the card says how many there are */
+const FILES_IN_SIGHT = 4;
+
 function materialView(record: MaterialRecord) {
   const { title, note, cover, items } = record.content;
-  const [first] = items;
-  const link = items.length === 1 && first?.type === 'link' && first.url.startsWith('https://') ? first : null;
-  const file = items.length === 1 && first?.type === 'file' ? first : null;
-  const outside = { target: '_blank', rel: 'noopener noreferrer' };
+  const pictures = items.filter((item) => item.type === 'image');
+  const shots: Shot[] = pictures.map((item) => ({ record, item }));
+  const rest = items.filter((item) => item.type !== 'image');
+  const [first] = rest;
+  const link = first?.type === 'link' && first.url.startsWith('https://') ? first : null;
+  const others = link ? rest.slice(1) : rest;
+  const file = others.length === 1 && others[0]!.type === 'file' ? others[0]! : null;
+  const rows = itemRows(null, file ? [] : others);
   const picture = cover && image(null, cover.file, cover.size, '');
   const coverClass = cover && isWhole(cover.size, 1.9) ? 'cover whole' : 'cover';
+  const look = () => openViewer(shots, 0);
   return el(
     'article',
     { className: 'material', id: `record-${record.id}` },
     picture && (link
-      ? el('a', { className: coverClass, href: link.url, tabIndex: -1, 'aria-hidden': 'true', ...outside }, picture)
-      : el('div', { className: coverClass }, picture)),
+      ? el('a', { className: coverClass, href: link.url, tabIndex: -1, 'aria-hidden': 'true', ...OUTSIDE }, picture)
+      : shots.length
+        ? el('button', { type: 'button', className: coverClass, onclick: look, tabIndex: -1, 'aria-hidden': 'true' }, picture)
+        : el('div', { className: coverClass }, picture)),
     el('h3', {}, title, draftTag(record)),
     note && el('p', { className: 'quiet' }, note),
-    ...(link || file ? [] : itemRows(null, items)),
+    ...(rows.length > FILES_IN_SIGHT
+      ? [el('details', {}, el('summary', {}, `Все файлы (${rows.length})`), ...rows)]
+      : rows),
     el(
       'div',
       { className: 'take' },
-      link && el('a', { className: 'button', href: link.url, 'aria-label': `Открыть: ${title}`, ...outside }, link.title || 'Открыть', icon('outside')),
+      link && el('a', { className: 'button', href: link.url, 'aria-label': `Открыть: ${title}`, ...OUTSIDE }, link.title || 'Открыть', icon('outside')),
+      shots.length > 0 && el('button', { type: 'button', className: 'button', onclick: look }, `Посмотреть (${shots.length})`),
       file && downloadButton(null, file.file, file.name, `Скачать, ${formatBytes(file.bytes)}`, 'button'),
       talkView(record),
     ),
+    data.manage && controlsView(record),
   );
 }
 
 // ---------- the page ----------
 
-function openRemarks(go: (record: EntryRecord | MaterialRecord) => void) {
-  const close = () => {
-    remarks.close();
-    lockScroll();
-  };
+function openPanel(title: string, ...children: Child[]) {
+  remarks.setAttribute('aria-label', title);
+  remarks.replaceChildren(
+    el('header', {}, el('h2', {}, title), el('button', { type: 'button', className: 'square', onclick: () => remarks.close(), 'aria-label': 'Закрыть' }, icon('close'))),
+    ...present(...children),
+  );
+  remarks.onclose = lockScroll;
+  remarks.showModal();
+  lockScroll();
+}
+
+function openRemarks(go: (record: AnyRecord) => void) {
   const rows = openComments().flatMap((comment) => {
     const record = data.records.find((one) => one.id === comment.record_id);
-    if (!record || record.kind === 'task') return [];
+    if (!record) return [];
     const button = el(
       'button',
       {
         type: 'button',
         onclick: () => {
-          close();
+          remarks.close();
           go(record);
         },
       },
@@ -999,23 +1357,28 @@ function openRemarks(go: (record: EntryRecord | MaterialRecord) => void) {
     );
     return [el('li', {}, button)];
   });
-  remarks.replaceChildren(
-    el('header', {}, el('h2', {}, 'Открытые комментарии'), el('button', { type: 'button', className: 'square', onclick: close, 'aria-label': 'Закрыть' }, icon('close'))),
-    rows.length ? el('ol', {}, ...rows) : el('p', { className: 'quiet' }, 'Открытых комментариев нет'),
-  );
-  remarks.onclose = lockScroll;
-  remarks.showModal();
-  lockScroll();
+  openPanel('Открытые комментарии', rows.length ? el('ol', {}, ...rows) : el('p', { className: 'quiet' }, 'Открытых комментариев нет'));
 }
 
+/** Opened by the team's link, also while the team looks at the page as the client */
+let isTeam = false;
+/** Ends the listeners of the previous drawing */
+let drawing = new AbortController();
+
 function draw() {
+  drawing.abort();
+  drawing = new AbortController();
+  const { signal } = drawing;
+  drawers.clear();
+  moneyDrawers.length = 0;
+
   const { weeks } = data;
   listAreas();
   const materials = data.records.filter((record) => record.kind === 'material');
   const tasks = data.records.filter((record) => record.kind === 'task');
-  const works = data.records.filter(isEntry);
   // Whatever stands still without the client goes to the client, whatever its status
-  const isWaiting = ({ content }: TaskRecord) => content.status === 'waiting' || (content.status !== 'paused' && Boolean(content.need));
+  const isWaiting = ({ content: { status, need } }: TaskRecord) =>
+    status === 'waiting' || (status !== 'paused' && status !== 'done' && Boolean(need));
 
   const parts: { title: string; node: HTMLElement }[] = [];
   const part = (title: string, className: string, ...children: Child[]) =>
@@ -1027,30 +1390,18 @@ function draw() {
     part('Сейчас', 'now', asksView(tasks.filter(isWaiting)), el('div', {}, ...tasksView(tasks.filter((task) => !isWaiting(task)))));
   }
 
-  const longest = Math.max(...weeks.map(({ from }) => hoursIn(from)));
-  const rows = weeks.map((week) => weekView(week, longest, weeks.length === 1 && !isFullPage));
+  const rows = weeks.map((week) => weekView(week, weeks.length === 1 && !isFullPage));
   if (weeks.length) {
-    const groups = hoursByArea(works);
-    const total = works.reduce((sum, { content }) => sum + content.hours, 0);
     part(
       'Сделано',
       'made',
-      el(
-        'div',
-        { className: 'part-head' },
-        el('h2', {}, 'Сделано'),
-        el('p', { className: 'lead' }, weeks.length > 1
-          ? `${formatHours(total)} за ${plural(weeks.length, 'неделю', 'недели', 'недель')}`
-          : `${formatWeek(weeks[0]!.from)}, ${formatHours(total)}`),
-      ),
-      weeks.length > 1 && el(
-        'ul',
-        { className: 'legend' },
-        ...groups.map(({ area, hours }) => el('li', {}, areaLabel(area), el('span', { className: 'quiet' }, formatHours(hours)))),
-      ),
+      el('div', { className: 'part-head' }, el('h2', {}, 'Сделано'), weeks.length === 1 && el('p', { className: 'lead' }, formatWeek(weeks[0]!.from))),
+      weeks.length > 1 && el('ul', { className: 'legend' }, ...areas.map((area) => el('li', {}, areaLabel(area)))),
       el('ol', { className: 'weeks' }, ...rows.map(({ node }) => node)),
     );
-    rows[0]!.open();
+    weeks.forEach(({ from }, index) => {
+      if (openWeeks.has(from) || (!index && !openWeeks.size)) rows[index]!.open();
+    });
   }
   if (materials.length) {
     part('Материалы', 'files', el('div', { className: 'part-head' }, el('h2', {}, 'Материалы')), el('div', { className: 'materials' }, ...materials.map(materialView)));
@@ -1060,20 +1411,19 @@ function draw() {
     node.scrollIntoView({ block: 'start' });
     node.focus({ preventScroll: true });
   };
-  const go = (record: EntryRecord | MaterialRecord) => {
+  const go = (record: AnyRecord) => {
     if (record.week) rows[weeks.findIndex(({ from }) => from === record.week)]?.open();
     document.getElementById(`record-${record.id}`)?.scrollIntoView({ block: 'center' });
   };
 
-  // One line that says what was done lately and leads to it
+  // One line that says what was done lately and a button that leads to it
   const [latest] = weeks;
   const made = parts.find(({ title }) => title === 'Сделано')?.node;
   const lead = latest && made && parts.length > 1 && el(
-    'p',
-    { className: 'lead' },
-    'Последняя неделя, ',
-    textButton(formatWeek(latest.from), () => jump(made)),
-    `: ${plural(entriesOf(latest.from).length, 'работа', 'работы', 'работ')}, ${formatHours(hoursIn(latest.from))}`,
+    'div',
+    { className: 'lead latest' },
+    el('p', {}, `За неделю ${formatWeek(latest.from)}: ${plural(entriesOf(latest.from).length, 'работа', 'работы', 'работ')}`),
+    el('button', { type: 'button', className: 'button', onclick: () => jump(made) }, 'Посмотреть, что сделано', icon('down')),
   );
 
   const map = el('nav', { 'aria-label': 'Разделы' });
@@ -1092,15 +1442,27 @@ function draw() {
     map.hidden = !map.childElementCount;
   };
 
+  // The place the reader is looking at stays where it was
+  const anchor = [...root.querySelectorAll('[id^="record-"], .week-row')].find((node) => node.checkVisibility() && node.getBoundingClientRect().top >= 0);
+  const anchorName = anchor?.id ? `#${anchor.id}` : anchor && `[aria-controls="${anchor.getAttribute('aria-controls')}"]`;
+  const before = anchor?.getBoundingClientRect().top;
+
   root.replaceChildren(
-    ...[
-      data.preview && el('p', { className: 'preview' }, 'Просмотр черновика'),
+    ...present(
+      topBar(),
       map,
-      el('header', { className: 'top' }, el('h1', {}, data.project), lead),
+      el(
+        'header',
+        { className: 'top' },
+        el('h1', {}, data.project),
+        data.team.length > 0 && el('p', { className: 'lead' }, `Над проектом ${data.team.length > 1 ? 'работают' : 'работает'} ${listFormat.format(data.team)}`),
+        lead,
+      ),
       el('main', {}, ...(parts.length ? parts.map(({ node }) => node) : [el('p', { className: 'quiet' }, 'Здесь появятся работы')])),
-    ].filter((one) => typeof one === 'object'),
+    ),
   );
   drawMap();
+  if (anchorName) scrollBy(0, (root.querySelector(anchorName)?.getBoundingClientRect().top ?? before!) - before!);
 
   // The map shows where the reader is: the last part whose top has passed the upper third of the screen
   const observer = new IntersectionObserver(() => {
@@ -1111,14 +1473,16 @@ function draw() {
     drawMap();
   }, { rootMargin: '-30% 0px -69% 0px' });
   for (const { node } of parts) observer.observe(node);
+  signal.addEventListener('abort', () => observer.disconnect());
 
-  addEventListener('scroll', () => map.classList.toggle('stuck', scrollY > 0 && map.getBoundingClientRect().top <= 0), { passive: true });
+  addEventListener('scroll', () => map.classList.toggle('stuck', scrollY > 0 && map.getBoundingClientRect().top <= 0), { passive: true, signal });
 }
 
 async function start() {
   try {
     if (!key) throw new Refusal(404);
     data = await ask<Project>('open');
+    isTeam = data.manage;
     const files = Promise.resolve(data.files);
     addresses.set(null, { at: Date.now(), files });
     if (data.weeks[0]) addresses.set(data.weeks[0].from, { at: Date.now(), files });

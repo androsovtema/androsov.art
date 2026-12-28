@@ -8,10 +8,12 @@ import { isDeepStrictEqual } from 'node:util';
 import sharp from 'sharp';
 
 const HELP = `
-  push <папка> [--check]              отправить project.json черновиком (--check: только проверить)
+  push <папка> [--check | --force]    отправить project.json черновиком (--check: только проверить,
+                                      --force: затереть и то, что правили на странице)
   status <проект>                     что ждёт публикации
   publish <проект> <что>...           показать клиенту: all, неделя ГГГГ-ММ-ДД или имена записей
   unpublish <проект> <имя>...         убрать записи у клиента, черновик остаётся
+  manage <проект>                     ссылка для своих: управление проектом на странице, живёт 30 дней
   preview <проект>                    ссылка на просмотр с черновиками, живёт 7 дней
   link <проект> [ГГГГ-ММ-ДД]          ссылка клиента: на весь проект или на одну неделю
   links <проект>                      какие ссылки есть
@@ -27,7 +29,7 @@ const TYPES = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml',
   '.pdf': 'application/pdf', '.zip': 'application/zip',
 };
-const TASK_STATUSES = ['doing', 'next', 'waiting', 'paused'];
+const TASK_STATUSES = ['doing', 'next', 'waiting', 'paused', 'done'];
 
 class Problem extends Error {}
 const check = (condition, message) => {
@@ -251,7 +253,9 @@ async function readProject(folder) {
       draft: {
         title: text(one.title, 200, what), text: text(one.text, 1000, what), area: text(one.area, 60, what),
         status: one.status, due: text(one.due, 100, what), need: text(one.need, 300, what),
-        hours: hoursOf(one.hours, what),
+        hours: hoursOf(one.hours, what), source: text(one.source, 100, what),
+        // Ready answers: the client sends one with a single press
+        answers: (one.answers ?? []).map((answer) => text(answer, 60, what)),
       },
     }, one.person, what);
   }
@@ -277,10 +281,10 @@ async function createLink(project, extra) {
 const commands = {
   async push(folder, flag) {
     check(folder, 'Укажи папку с project.json');
-    check(flag === undefined || flag === '--check', `Неизвестный параметр ${flag}`);
+    check([undefined, '--check', '--force'].includes(flag), `Неизвестный параметр ${flag}`);
     const input = await readProject(folder);
     const weeks = Map.groupBy(input.records.filter((one) => one.kind === 'entry'), (one) => one.week);
-    if (flag) {
+    if (flag === '--check') {
       for (const [week, records] of [...weeks].sort()) {
         console.log(`${week}: записей ${records.length}, часов ${sumHours(records)}`);
       }
@@ -290,6 +294,8 @@ const commands = {
     }
 
     const [project] = await upsert('projects', 'slug', input.project);
+    // Takes minutes, so it goes before the look at what has been changed on the page meanwhile
+    const uploaded = await input.files.upload(project.id);
     const people = await upsert('people', 'slug', input.people.map(({ slug, name }) => ({ slug, name })));
     const idOf = (slug) => people.find((person) => person.slug === slug).id;
     await upsert('members', 'project_id,person_id', input.people.map(({ slug, role = 'member' }) => ({
@@ -301,7 +307,7 @@ const commands = {
     if (rates.length) await upsert('rates', 'project_id,person_id,from_day', rates);
 
     const known = await select('records', {
-      project_id: `eq.${project.id}`, select: 'slug,kind,week,person_id,published_at,deleted_at',
+      project_id: `eq.${project.id}`, select: 'slug,kind,week,person_id,published_at,deleted_at,edited_at,draft',
     });
     // These are not part of the draft, so a change would reach the client without `publish`
     for (const { slug, kind, week, person } of input.records) {
@@ -320,10 +326,17 @@ const commands = {
       console.log(`Ставка ${amount} с ${from_day} убрана: её нет в project.json`);
     }
 
-    const uploaded = await input.files.upload(project.id);
-    await upsert('records', 'project_id,slug', input.records.map(({ person, ...record }) => ({
-      ...record, project_id: project.id, person_id: idOf(person), updated_at: new Date().toISOString(), deleted_at: null,
+    const isEditedOnPage = ({ slug, draft }) =>
+      flag !== '--force' && known.some((old) => old.slug === slug && old.edited_at && !isDeepStrictEqual(old.draft, draft));
+    const kept = input.records.filter(isEditedOnPage);
+    await upsert('records', 'project_id,slug', input.records.filter((record) => !kept.includes(record)).map(({ person, ...record }) => ({
+      ...record, project_id: project.id, person_id: idOf(person), updated_at: new Date().toISOString(), deleted_at: null, edited_at: null,
     })));
+    for (const { slug, draft } of kept) {
+      const old = known.find((record) => record.slug === slug).draft;
+      const fields = Object.keys({ ...old, ...draft }).filter((name) => !isDeepStrictEqual(old[name], draft[name]));
+      console.log(`«${slug}» правили на странице, не трогаю. Отличается: ${fields.join(', ')}`);
+    }
     if (input.payments?.length) {
       // Existing rows stay: the client may already have marked a week as paid
       await api(table('payments', { on_conflict: 'project_id,week' }), {
@@ -332,7 +345,7 @@ const commands = {
       });
     }
     const missing = known.filter(({ slug, deleted_at }) => !deleted_at && !input.records.some((record) => record.slug === slug));
-    console.log(`Черновик отправлен: записей ${input.records.length}, новых файлов ${uploaded}`);
+    console.log(`Черновик отправлен: записей ${input.records.length - kept.length}, новых файлов ${uploaded}`);
     if (missing.length) console.log(`Есть на сайте, но не в папке: ${missing.map(({ slug }) => slug).join(', ')}`);
   },
 
@@ -359,12 +372,9 @@ const commands = {
       return found;
     });
     const waiting = [...new Set(chosen)].filter(stateOf);
-    for (const { id, draft } of waiting) {
-      await patch('records', { id: `eq.${id}` }, {
-        live: draft, published_at: new Date().toISOString(),
-        // changed work goes back to the client for a new look
-        client_state: null, state_by: null, state_at: null,
-      });
+    // In one piece: the client never sees a half-published week. Changed work goes back to them for a new look
+    if (waiting.length) {
+      await api('/rest/v1/rpc/publish_records', { method: 'POST', body: { project: project.id, ids: waiting.map(({ id }) => id) } });
     }
     console.log(`Опубликовано: ${waiting.length}`);
 
@@ -393,6 +403,12 @@ const commands = {
     console.log(`Убрано у клиента: ${names.length}`);
   },
 
+  async manage(slug) {
+    const expires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const link = await createLink(await findProject(slug), { manage: true, expires_at: expires.toISOString() });
+    console.log(`Управление проектом до ${expires.toISOString().slice(0, 10)}. Кто откроет, тот может всё менять: никому не отправлять.\n${link}`);
+  },
+
   async preview(slug) {
     const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     const link = await createLink(await findProject(slug), { preview: true, expires_at: expires.toISOString() });
@@ -410,7 +426,7 @@ const commands = {
     const project = await findProject(slug);
     const links = await select('project_links', { project_id: `eq.${project.id}`, order: 'created_at' });
     for (const one of links) {
-      const kind = one.preview ? `просмотр до ${one.expires_at.slice(0, 10)}` : one.week ? `неделя ${one.week}` : 'весь проект';
+      const kind = one.manage ? `управление до ${one.expires_at.slice(0, 10)}` : one.preview ? `просмотр до ${one.expires_at.slice(0, 10)}` : one.week ? `неделя ${one.week}` : 'весь проект';
       console.log(`${one.id}  ${kind}, создана ${one.created_at.slice(0, 10)}${one.disabled_at ? ', отключена' : ''}`);
     }
     if (!links.length) console.log('Ссылок нет');
