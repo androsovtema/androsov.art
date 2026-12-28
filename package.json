@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@fontsource-variable/golos-text": "^6.0.0",
+    "@supabase/auth-js": "^2.121.0",
     "astro": "^6.1.4"
   },
   "devDependencies": {

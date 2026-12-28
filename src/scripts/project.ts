@@ -1,6 +1,7 @@
-// Client project page. The key lives after # in the address, so it never reaches the hosting logs.
+// Project page. A client opens it by a link with a key, the team signs in with Google.
+// The key lives after # in the address, so it never reaches the hosting logs; the same goes for the project's name.
 // The function is pinned next to its database: it makes several queries per request.
-const API = 'https://zytkbostxlepwrhpmgpo.supabase.co/functions/v1/project?forceFunctionRegion=eu-west-2';
+const API = `${import.meta.env.PUBLIC_SUPABASE_URL ?? 'https://zytkbostxlepwrhpmgpo.supabase.co'}/functions/v1/project?forceFunctionRegion=eu-west-2`;
 /** File addresses live for an hour, renew them a little earlier */
 const FRESH_MS = 50 * 60 * 1000;
 
@@ -72,6 +73,8 @@ interface Base<Kind, Content> extends Decision {
   version: string | null;
   /** previews and the team only: what the client does not see yet */
   draft?: 'new' | 'changed' | null;
+  /** the team only: whether this person may change it */
+  mine?: boolean;
 }
 type EntryRecord = Base<'entry', Entry> & { week: string };
 type MaterialRecord = Base<'material', Material>;
@@ -107,8 +110,11 @@ interface Project {
   client: string;
   team: string[];
   preview: boolean;
-  /** opened by the team's link: everything can be changed */
+  /** opened by the team */
   manage: boolean;
+  /** the team only: who has opened it, and whether they answer for payments and links */
+  me?: string;
+  owner?: boolean;
   weeks: Week[];
   records: AnyRecord[];
   comments: Comment[];
@@ -124,7 +130,13 @@ interface Shot {
 const root = document.querySelector<HTMLElement>('#project')!;
 const viewer = document.querySelector<HTMLDialogElement>('#viewer')!;
 const remarks = document.querySelector<HTMLDialogElement>('#remarks')!;
-const key = location.hash.slice(1);
+const place = decodeURIComponent(location.hash.slice(1));
+/** A key is longer than any name of a project, also when it was copied without its end */
+const key = place.length > 40 ? place : null;
+/** Opened without a key: the sign-in, the person's projects and which of them is on the screen */
+let account: typeof import('./account') | null = null;
+let projects: { slug: string; name: string }[] = [];
+let project = '';
 let data: Project;
 
 // ---------- small helpers ----------
@@ -189,8 +201,10 @@ const CLIENT_ACTIONS = ['comment', 'accept', 'paid'];
 async function ask<T>(action: string, input: object = {}): Promise<T> {
   // A look at the page as the client: its buttons are shown, but nothing is written
   if (data?.preview && CLIENT_ACTIONS.includes(action)) throw new Refusal(403);
+  const token = account && await account.token();
+  if (account && !token) throw new Refusal(401);
   // A plain string goes as text/plain, so the browser does not send a permission request first
-  const response = await fetch(API, { method: 'POST', body: JSON.stringify({ action, key, ...input }) });
+  const response = await fetch(API, { method: 'POST', body: JSON.stringify({ action, ...(token ? { token, project } : { key }), ...input }) });
   if (!response.ok) throw new Refusal(response.status);
   return response.json();
 }
@@ -199,6 +213,8 @@ function explain(error: unknown, special: Record<number, string> = {}) {
   if (error instanceof Unsent) return 'Сначала отправьте или отмените то, что написано в другом поле';
   const status = error instanceof Refusal ? error.status : 0;
   if (special[status]) return special[status];
+  if (status === 401) return 'Вход закончился. Обновите страницу и войдите снова';
+  if (status === 403 && data.manage) return 'Это может только автор работы или владелец проекта';
   if (status === 403) return 'Это просмотр. Ответы и отметки работают по ссылке клиента';
   if (status === 429) return 'Слишком много комментариев подряд. Подождите минуту и отправьте ещё раз';
   return 'Не отправилось. Проверьте интернет и попробуйте ещё раз';
@@ -896,13 +912,17 @@ function controlsView(record: AnyRecord) {
     const { draft } = record;
     const isSeen = draft !== 'new';
     const canShow = draft && (isSeen || !isClosed(record));
+    const remove = async () => {
+      if (confirm(`Удалить «${record.content.title}»? Вернуть можно в истории 30 дней`)) await manage('remove', { record: record.id });
+    };
     node.replaceChildren(
       el('span', { className: isSeen ? 'seen' : 'unseen' }, { new: 'Клиент не видит', changed: 'Клиент видит прежний вариант', seen: 'Клиент видит' }[draft ?? 'seen']),
-      ...present(
+      ...present(...(!record.mine ? [] : [
         canShow && actionButton(draft === 'new' ? 'Показать' : 'Показать новый', () => publish([record]), 'link'),
         isSeen && actionButton('Скрыть', () => manage('hide', { record: record.id }), 'link'),
         el('button', { type: 'button', className: 'link', onclick: edit }, 'Изменить'),
-      ),
+        !isSeen && actionButton('Удалить', remove, 'link'),
+      ])),
     );
   };
   const edit = () => {
@@ -917,7 +937,8 @@ function controlsView(record: AnyRecord) {
 /** The team's block under a week: show it to the client, say it can be paid */
 function weekControls(week: Week, records: EntryRecord[]) {
   const { payment } = week;
-  const waiting = records.filter((record) => record.draft);
+  const waiting = records.filter((record) => record.draft && record.mine);
+  const own = data.owner ? '' : 'Ваша часть ';
   const setPayment = (status: 'ready' | 'not_ready') => () => manage('pay', { week: week.from, status, shown: payment?.status });
   const takeBack = async () => {
     if (confirm('Снять отметку «Оплачено»? Клиент снова увидит неделю к оплате')) await setPayment('ready')();
@@ -925,12 +946,12 @@ function weekControls(week: Week, records: EntryRecord[]) {
   return el(
     'div',
     { className: 'week-pay' },
-    payment && payment.amount !== null && el('p', {}, [formatMoney(payment.amount), payment.hours !== null && formatHours(payment.hours)].filter(Boolean).join(', ')),
-    waiting.length > 0 && actionButton(`Показать неделю клиенту (${waiting.length})`, () => publish(waiting), 'button strong'),
-    payment?.status === 'not_ready' && actionButton('Готово к оплате', setPayment('ready')),
-    payment?.status === 'ready' && actionButton('Ещё не готово к оплате', setPayment('not_ready')),
+    payment && payment.amount !== null && el('p', {}, own, [formatMoney(payment.amount), payment.hours !== null && formatHours(payment.hours)].filter(Boolean).join(', ')),
+    waiting.length > 0 && actionButton(`${data.owner ? 'Показать неделю клиенту' : 'Показать мои работы клиенту'} (${waiting.length})`, () => publish(waiting), 'button strong'),
+    data.owner && payment?.status === 'not_ready' && actionButton('Готово к оплате', setPayment('ready')),
+    data.owner && payment?.status === 'ready' && actionButton('Ещё не готово к оплате', setPayment('not_ready')),
     payment?.status === 'paid' && el('p', { className: 'quiet' }, `Оплату отметил ${signOf(payment.paid_by, payment.paid_at)}`),
-    payment?.status === 'paid' && actionButton('Снять отметку', takeBack, 'link'),
+    data.owner && payment?.status === 'paid' && actionButton('Снять отметку', takeBack, 'link'),
   );
 }
 
@@ -979,6 +1000,69 @@ function openLinks() {
   draw().catch((error) => body.replaceChildren(el('p', { className: 'problem' }, explain(error))));
 }
 
+interface Step {
+  id: number;
+  action: string;
+  /** the name of the agent, when it was not done by hand */
+  via: string | null;
+  detail: string | null;
+  at: string;
+  /** null for the script on the owner's computer */
+  person: string | null;
+  title: string | null;
+  restorable: boolean;
+}
+const STEPS: Record<string, string> = {
+  create: 'Добавлено', save: 'Изменено', publish: 'Показано клиенту', hide: 'Скрыто от клиента', remove: 'Удалено',
+  restore: 'Возвращено', done: 'Комментарий закрыт', undone: 'Комментарий снова открыт', pay: 'Оплата',
+  link: 'Создана ссылка для клиента', unlink: 'Отключена ссылка для клиента',
+};
+const TITLES_IN_SIGHT = 3;
+
+/** Who changed what in the last 30 days; the replaced version can be brought back as a draft */
+function openHistory() {
+  const body = el('div', { 'aria-live': 'polite' }, el('p', { className: 'quiet' }, 'Загружаю…'));
+  const aboutOf = (steps: Step[]) => {
+    const [{ action, title, detail }] = steps as [Step];
+    if (action === 'pay' && detail) {
+      const [week, status] = detail.split(' ') as [string, 'ready' | 'not_ready'];
+      return `неделя ${formatWeek(week)}, ${PAYMENT_LABELS[status].toLowerCase()}`;
+    }
+    if (!title) return '';
+    return steps.length > TITLES_IN_SIGHT ? plural(steps.length, 'запись', 'записи', 'записей') : steps.map((step) => `«${step.title}»`).join(', ');
+  };
+  const load = async () => {
+    const { steps } = await ask<{ steps: Step[] }>('history');
+    // What was done with one press goes in one line
+    const groups = [...Map.groupBy(steps, ({ action, at }) => `${action} ${at}`).values()];
+    const rows = groups.map((group) => {
+      const [{ id, action, at, person, via, restorable }] = group as [Step];
+      const about = aboutOf(group);
+      const restore = async () => {
+        await manage('restore', { step: id });
+        remarks.close();
+      };
+      return el(
+        'li',
+        {},
+        el('p', {}, el('b', {}, STEPS[action] ?? action), about && `: ${about}`),
+        el('p', { className: 'quiet' }, [person ?? 'С компьютера Артёма', momentFormat.format(new Date(at)), via && `через ${via}`].filter(Boolean).join(', ')),
+        group.length === 1 && restorable && ['save', 'publish', 'remove'].includes(action) &&
+        actionButton(action === 'remove' ? 'Вернуть' : 'Вернуть прежний вариант', restore, 'link'),
+      );
+    });
+    body.replaceChildren(rows.length ? el('ul', { className: 'history' }, ...rows) : el('p', {}, 'Изменений пока нет'));
+  };
+  openPanel('История', el('p', { className: 'quiet' }, 'За последние 30 дней. Возвращённое сначала станет черновиком'), body);
+  load().catch((error) => body.replaceChildren(el('p', { className: 'problem' }, explain(error))));
+}
+
+async function leave() {
+  if (hasUnsent()) throw new Unsent();
+  await account!.signOut();
+  location.assign(location.pathname);
+}
+
 function topBar() {
   if (data.preview) {
     return el(
@@ -990,19 +1074,22 @@ function topBar() {
   }
   if (!data.manage) return null;
   const meant = data.records.filter((record) => record.draft !== 'new' || !isClosed(record));
-  const waiting = meant.filter((record) => record.draft);
+  const waiting = meant.filter((record) => record.draft && record.mine);
   const seen = meant.filter((record) => record.draft !== 'new').length;
   const total = meant.length;
   const showAll = async () => {
-    if (confirm(`Показать клиенту всё: ${plural(waiting.length, 'запись', 'записи', 'записей')}? Он увидит их сразу`)) await publish(waiting);
+    if (confirm(`Показать клиенту ${data.owner ? 'всё' : 'всё ваше'}: ${plural(waiting.length, 'запись', 'записи', 'записей')}? Он увидит их сразу`)) await publish(waiting);
   };
   return el(
     'div',
     { className: 'preview' },
-    el('p', {}, el('b', {}, 'Управление. '), !seen ? 'Клиент пока ничего не видит' : waiting.length ? `Клиент видит ${seen} из ${total}` : 'Клиент видит всё'),
-    waiting.length > 0 && actionButton(`Показать всё клиенту (${waiting.length})`, showAll),
+    el('p', {}, el('b', {}, account ? `${data.me}. ` : 'Управление. '), !seen ? 'Клиент пока ничего не видит' : meant.some((record) => record.draft) ? `Клиент видит ${seen} из ${total}` : 'Клиент видит всё'),
+    waiting.length > 0 && actionButton(`${data.owner ? 'Показать всё клиенту' : 'Показать моё клиенту'} (${waiting.length})`, showAll),
     actionButton('Посмотреть как клиент', () => look('client')),
-    el('button', { type: 'button', className: 'button', onclick: openLinks }, 'Ссылка для клиента'),
+    el('button', { type: 'button', className: 'button', onclick: openHistory }, 'История'),
+    data.owner && el('button', { type: 'button', className: 'button', onclick: openLinks }, 'Ссылка для клиента'),
+    projects.length > 1 && el('button', { type: 'button', className: 'button', onclick: () => location.assign(location.pathname) }, 'Мои проекты'),
+    account && actionButton('Выйти', leave),
   );
 }
 
@@ -1163,7 +1250,7 @@ function asksView(tasks: TaskRecord[]) {
           el(
             'li',
             {},
-            el('p', { className: 'ask' }, `Оплатить ${formatMoney(week.payment!.amount!)}`),
+            el('p', { className: 'ask' }, data.manage && !data.owner ? `Оплатить неделю, ваша часть ${formatMoney(week.payment!.amount!)}` : `Оплатить ${formatMoney(week.payment!.amount!)}`),
             el('p', {}, `Неделя ${formatWeek(week.from)}${data.manage ? `, ${formatHours(week.payment!.hours!)}` : ''}`),
             !data.manage && payButton(week),
           )),
@@ -1478,9 +1565,56 @@ function draw() {
   addEventListener('scroll', () => map.classList.toggle('stuck', scrollY > 0 && map.getBoundingClientRect().top <= 0), { passive: true, signal });
 }
 
+// ---------- the way in ----------
+
+/** A short screen instead of the page */
+const showScreen = (...children: Child[]) => root.replaceChildren(el('main', { className: 'entrance' }, ...children));
+
+function showSignIn() {
+  showScreen(
+    el('h1', {}, 'Вход для команды'),
+    actionButton('Войти через Google', () => account!.signIn(), 'button strong'),
+    el('p', { className: 'quiet' }, 'Клиенту вход не нужен: страница открывается по ссылке, которую прислал Артём'),
+  );
+}
+
+function showStranger() {
+  showScreen(
+    el('h1', {}, 'Нет доступа'),
+    el('p', {}, 'Эту почту сюда не приглашали. Если у вас несколько аккаунтов Google, попробуйте другой'),
+    actionButton('Войти с другой почтой', async () => {
+      await account!.signOut();
+      await account!.signIn();
+    }, 'button strong'),
+  );
+}
+
+function showProjects() {
+  showScreen(
+    el('h1', {}, projects.length ? 'Мои проекты' : 'Проектов пока нет'),
+    projects.length > 0 && el('ul', { className: 'projects' }, ...projects.map(({ slug, name }) =>
+      el('li', {}, el('a', { href: `#${slug}` }, name)))),
+    actionButton('Выйти', leave, 'link'),
+  );
+}
+
+/** Finds out who came without a key; false when a screen of the entrance is shown instead of the project */
+async function enter() {
+  account = await import('./account');
+  if (account.isRefused) return showStranger(), false;
+  if (!(await account.token())) return showSignIn(), false;
+  ({ projects } = await ask<{ projects: typeof projects }>('projects'));
+  const only = projects.length === 1 && !place ? projects[0]!.slug : place;
+  if (!projects.some(({ slug }) => slug === only)) return showProjects(), false;
+  project = only;
+  // Not a new step in the history of the browser
+  history.replaceState(null, '', `#${project}`);
+  return true;
+}
+
 async function start() {
   try {
-    if (!key) throw new Refusal(404);
+    if (!key && !(await enter())) return;
     data = await ask<Project>('open');
     isTeam = data.manage;
     const files = Promise.resolve(data.files);
@@ -1488,11 +1622,17 @@ async function start() {
     if (data.weeks[0]) addresses.set(data.weeks[0].from, { at: Date.now(), files });
     draw();
   } catch (error) {
-    const isRefused = error instanceof Refusal && error.status === 404;
-    if (!(error instanceof Refusal)) console.error(error);
+    const status = error instanceof Refusal ? error.status : 0;
+    if (account && status === 401) {
+      await account.signOut();
+      return showSignIn();
+    }
+    if (account && status === 403) return showStranger();
+    if (!status) console.error(error);
+    const isWrong = status === 404;
     root.replaceChildren(
-      el('p', { className: 'notice' }, isRefused ? 'Ссылка не открывается. Проверьте, что она скопирована целиком' : 'Не удалось загрузить страницу'),
-      ...(isRefused ? [] : [el('p', { className: 'notice' }, textButton('Загрузить ещё раз', () => location.reload()))]),
+      el('p', { className: 'notice' }, isWrong ? 'Ссылка не открывается. Проверьте, что она скопирована целиком' : 'Не удалось загрузить страницу'),
+      ...(isWrong ? [] : [el('p', { className: 'notice' }, textButton('Загрузить ещё раз', () => location.reload()))]),
     );
   } finally {
     root.removeAttribute('aria-busy');

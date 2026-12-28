@@ -255,6 +255,29 @@ article > :is(h3, h5) .tag,
   background: var(--area);
 }
 
+/* ---------- the way in ---------- */
+
+.entrance {
+  display: grid;
+  justify-items: start;
+  gap: 24px;
+  max-width: 34rem;
+  padding-block: 96px;
+}
+
+.projects {
+  width: 100%;
+  border-top: 1px solid var(--line);
+}
+
+.projects a {
+  display: block;
+  padding-block: 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--title);
+  font-weight: 600;
+}
+
 /* ---------- top ---------- */
 
 .preview,
@@ -962,6 +985,15 @@ figcaption {
   display: grid;
   gap: 10px;
   margin-block: 16px;
+}
+
+.history > li {
+  padding-block: 14px;
+}
+
+.history .link {
+  min-height: 40px;
+  font-size: var(--small);
 }
 
 .row {
