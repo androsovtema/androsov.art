@@ -1090,7 +1090,7 @@ figcaption {
 
 #viewer[open] {
   display: grid;
-  grid-template: 'top top' auto 'stage side' minmax(0, 1fr) / minmax(0, 1fr) 380px;
+  grid-template: 'top top' auto 'stage side' minmax(0, 1fr) 'versions side' auto / minmax(0, 1fr) 380px;
 }
 
 #viewer > header {
@@ -1105,18 +1105,25 @@ figcaption {
   margin-left: auto;
 }
 
+/* Under the pictures and always in one place, so that turning them needs no aiming */
 .versions {
+  grid-area: versions;
+  justify-self: center;
   display: flex;
-  border-radius: 8px;
+  margin-bottom: 24px;
+  padding: 5px;
+  border-radius: 14px;
   background: var(--shade);
 }
 
 .versions button {
-  min-height: 44px;
-  padding-inline: 18px;
-  border-radius: 8px;
-  font-size: 16px;
-  font-weight: 500;
+  min-width: 124px;
+  min-height: 50px;
+  padding-inline: 20px;
+  border-radius: 10px;
+  font-size: 18px;
+  font-weight: 600;
+  text-align: center;
 }
 
 .versions [aria-pressed='true'] {
@@ -1134,6 +1141,10 @@ figcaption {
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding: 0 24px 24px;
+}
+
+#viewer:has(> .versions) > .stage {
+  --room: calc(100dvh - 240px);
 }
 
 .stage.pair {
@@ -1471,21 +1482,50 @@ figcaption {
     gap: 0;
   }
 
+  /* In sight while the pictures scroll, then stays under them */
+  .versions {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    justify-self: stretch;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 0;
+    background: var(--paper);
+  }
+
   .versions button {
-    padding-inline: 12px;
+    flex: 1;
+    min-width: 0;
+    padding-inline: 8px;
+    border-radius: 0;
+    background: var(--shade);
+  }
+
+  .versions button:first-child {
+    border-radius: 10px 0 0 10px;
+  }
+
+  .versions button:last-child {
+    border-radius: 0 10px 10px 0;
+  }
+
+  .versions [aria-pressed='true'] {
+    background: var(--ink);
   }
 
   .stage.pair > figure {
     gap: 4px;
   }
 
-  .stage {
+  .stage,
+  #viewer:has(> .versions) > .stage {
     --room: 62dvh;
 
     padding: 0;
   }
 
-  .stage.pair {
+  #viewer:has(> .versions) > .stage.pair {
     --room: 74dvh;
 
     grid-template-columns: minmax(0, 1fr);
@@ -1592,22 +1632,6 @@ figcaption {
 
   .talk > .actions > .button:nth-child(3) > .icon {
     display: none;
-  }
-
-  /* The three looks take a line of their own */
-  #viewer > header {
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-
-  .versions {
-    order: 1;
-    flex-basis: 100%;
-  }
-
-  .versions button {
-    flex: 1;
-    text-align: center;
   }
 
   /* Under the buttons, not beside them */

@@ -596,7 +596,6 @@ function openViewer(shots: Shot[], start: number) {
         'header',
         {},
         el('p', {}, `${index + 1} из ${shots.length}`),
-        item.before && el('div', { className: 'versions' }, version('Рядом', 'pair'), version('До', 'before'), version('После', 'after')),
         el(
           'div',
           { className: 'actions' },
@@ -606,6 +605,7 @@ function openViewer(shots: Shot[], start: number) {
         ),
       ),
       stage,
+      ...(item.before ? [el('div', { className: 'versions' }, version('Рядом', 'pair'), version('До', 'before'), version('После', 'after'))] : []),
       el(
         'aside',
         {},
