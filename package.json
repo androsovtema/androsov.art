@@ -12,6 +12,7 @@
     "astro": "astro"
   },
   "dependencies": {
+    "@fontsource-variable/golos-text": "^6.0.0",
     "astro": "^6.1.4"
   },
   "devDependencies": {

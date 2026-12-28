@@ -1,16 +1,15 @@
 ---
-import BaseLayout from '../../layouts/BaseLayout.astro';
-import '../../styles/project.css';
+import ProjectLayout from '../../layouts/ProjectLayout.astro';
 ---
 
-<BaseLayout title="Art Androsov" description="Art Androsov" lang="ru" noindex>
+<ProjectLayout title="Art Androsov" lang="ru">
   <div id="project" aria-busy="true">
-    <p class="quiet" role="status">Загружаю…</p>
-    <noscript><p>Чтобы открыть страницу, включите JavaScript</p></noscript>
+    <p class="notice" role="status">Загружаю…</p>
+    <noscript><p class="notice">Чтобы открыть страницу, включите JavaScript</p></noscript>
   </div>
   <dialog id="viewer" tabindex="-1" aria-label="Просмотр картинки"></dialog>
   <dialog id="remarks" aria-label="Открытые комментарии"></dialog>
-</BaseLayout>
+</ProjectLayout>
 
 <script>
   import '../../scripts/project';
