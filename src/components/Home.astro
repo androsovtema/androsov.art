@@ -1,75 +1,42 @@
 ---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Mountains from './Mountains.astro';
+
 interface Props {
-  name: string;
-  otherLang: { label: string; href: string; lang: 'en' | 'ru' };
+  src: string;
+  mode?: 'dots' | 'symbols';
+  focus?: number;
 }
 
-const { name, otherLang } = Astro.props;
-
-const links = [
-  { label: 'Email', href: 'mailto:art.androsov@gmail.com' },
-  { label: 'Telegram', href: 'https://t.me/androsovart' },
-  { label: 'LinkedIn', href: 'https://www.linkedin.com/in/artandrosov/' },
-  { label: 'YouTube', href: 'https://www.youtube.com/@wedesignerz' },
-];
+const mountains = Astro.props;
 ---
 
-<header>
-  <picture>
-    <source srcset="/portrait-dark.webp" media="(prefers-color-scheme: dark)" />
-    <img src="/portrait-light.webp" alt="" width="96" height="96" decoding="async" />
-  </picture>
-  <h1>{name}</h1>
-</header>
+<BaseLayout title="Art Androsov" description="Art Androsov">
+  <main>
+    <h1>Art Androsov</h1>
+    <p>
+      <span aria-hidden="true">[↗]: </span><a href="mailto:hi@androsov.art">hi@androsov.art</a>, <a href="https://t.me/androsovart" target="_blank" rel="me noopener">Telegram</a>
+    </p>
+  </main>
+  <Mountains {...mountains} />
+</BaseLayout>
 
-<main>
-  <slot />
-</main>
-
-<footer>
-  <p>
-    <span aria-hidden="true">[↗]: </span>{links.map(({ label, href }, i) => (
-      <Fragment>{i > 0 && ', '}<a href={href} rel="me noopener" target={href.startsWith('http') ? '_blank' : undefined}>{label}</a></Fragment>
-    ))}
-  </p>
-  <p><a href={otherLang.href} hreflang={otherLang.lang} lang={otherLang.lang}>{otherLang.label}</a></p>
-</footer>
+<style is:global>
+  body {
+    position: relative;
+    max-width: none;
+    min-height: 100svh;
+  }
+</style>
 
 <style>
-  img {
-    display: block;
-  }
-
   h1 {
-    margin-top: 2em;
+    margin-bottom: 1em;
     font-size: 1em;
     font-weight: 400;
+  }
+
+  p {
     color: var(--theme-sub-text);
-  }
-
-  main {
-    margin: 1em 0 3em;
-  }
-
-  main :global(p + p) {
-    margin-top: 1em;
-  }
-
-  footer {
-    position: relative;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 0.5em 2ch;
-    padding-top: 1em;
-    color: var(--theme-sub-text);
-  }
-
-  footer::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    width: 25%;
-    border-top: 1px solid var(--theme-sub-text);
   }
 </style>

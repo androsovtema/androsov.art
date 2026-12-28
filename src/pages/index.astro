@@ -1,14 +1,5 @@
 ---
-import BaseLayout from '../layouts/BaseLayout.astro';
 import Home from '../components/Home.astro';
 ---
 
-<BaseLayout
-  title="Art Androsov"
-  description="Building websites, apps and platforms with AI since 2023. 6 years in product design and media."
->
-  <Home name="Art Androsov" otherLang={{ label: 'Русский', href: '/ru/', lang: 'ru' }}>
-    <p>Since 2023 I’ve been building websites, apps and platforms with AI, without being a programmer. I was vibe coding before there was a word for it. That’s how <a href="https://wedesignerz.com" target="_blank" rel="noopener">wedesignerz.com</a> came about.</p>
-    <p>6 years in product design and media. Clients from Russia, Europe and Asia.</p>
-  </Home>
-</BaseLayout>
+<Home src="/mountains/ridge.webp" mode="dots" focus={0.45} />

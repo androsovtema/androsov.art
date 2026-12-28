@@ -1,8 +1,0 @@
-{
-  "name": "artandrosov-tooling",
-  "private": true,
-  "type": "commonjs",
-  "dependencies": {
-    "docx": "^9.0.0"
-  }
-}
