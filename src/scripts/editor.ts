@@ -1,6 +1,7 @@
 // The panel on the right where the team adds and changes everything by hand: works, tasks, materials,
 // and where it chooses what to show to the client. Loaded for the team only.
-import '../styles/desk.css';
+// As text: a plain import of styles gets into the page itself, and the client would load them too
+import styles from '../styles/desk.css?inline';
 import {
   type AnyRecord, captionFrom, captionOf, type Child, el, type Entry, formatBytes, formatMoney, formatWeek, icon, type Item, keyOf,
   type Material, numberFormat, type Picture, plural, present, type Project, Refusal, SERIES, type Size, type Task,
@@ -31,6 +32,8 @@ const OTHER = 'Другое';
 const NEW_AT_ONCE = 20;
 const MAX_ITEMS = 60;
 const MAX_ANSWERS = 6;
+
+document.head.append(el('style', {}, styles));
 
 // ---------- the panel itself ----------
 

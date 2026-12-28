@@ -182,6 +182,7 @@ body:has(.desk) {
 .tools {
   display: flex;
   flex: none;
+  align-items: start;
   gap: 2px;
 }
 
@@ -330,6 +331,11 @@ body:has(.desk) {
 }
 
 /* ---------- now, materials, comments ---------- */
+
+.desk .now {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px 40px;
+}
 
 .asks li:has(> .tools) > .tools {
   grid-area: 1 / 2;

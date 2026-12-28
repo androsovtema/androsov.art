@@ -106,12 +106,22 @@ function filesOf(week: string | null, maxAge = FRESH_MS) {
   return files;
 }
 
+/** Undefined when the storage has no such file */
+async function addressOf(week: string | null, file: string, maxAge?: number) {
+  const known = filesOf(week, maxAge);
+  const address = (await known)[file];
+  if (address) return address;
+  // It was uploaded after the addresses had been asked for
+  if (addresses.get(week)?.files === known) addresses.delete(week);
+  return (await filesOf(week))[file];
+}
+
 function image(week: string | null, file: string, [width, height]: Size, alt: string, lazy = true) {
   const node = el('img', { width, height, alt, loading: lazy ? 'lazy' : 'eager', decoding: 'async', draggable: false });
   const show = async (maxAge?: number) => {
-    const files = await filesOf(week, maxAge).catch(() => null);
-    if (files?.[file]) node.src = files[file];
-    else if (!files && failed++ < 5) setTimeout(show, 2000 * failed, maxAge);
+    const address = await addressOf(week, file, maxAge).catch(() => null);
+    if (address) node.src = address;
+    else if (address === null && failed++ < 5) setTimeout(show, 2000 * failed, maxAge);
   };
   let failed = 0;
   let retried = 0;
@@ -126,7 +136,7 @@ function image(week: string | null, file: string, [width, height]: Size, alt: st
 function downloadButton(week: string | null, file: string, name: string, label: string, className = 'link') {
   const download = async () => {
     try {
-      const address = new URL((await filesOf(week))[file]!);
+      const address = new URL((await addressOf(week, file))!);
       address.searchParams.set('download', name);
       el('a', { href: address.href }).click();
     } catch {
