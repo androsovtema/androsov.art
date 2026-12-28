@@ -98,13 +98,15 @@ const recordFor = ({ id, kind, week, person, content, state, draft }: Shown, fil
 const filesOf = async (access: Access, week: string | null) =>
   ((await handle(access, { action: 'files', ...(week && { week }) })).body as { files: Record<string, string> }).files;
 
-/** A forgotten work in a week that was already waiting for payment: its sum is not final again */
+/** A forgotten work in a week that was already waiting for payment: the client does not see its sum again */
 function holdsPayment({ records, weeks }: Page, id: string) {
   const work = records.find((one) => one.id === id)!;
   const others = records.filter((one) => one.week === work.week && one.id !== id);
   const isOver = Date.now() >= Date.parse(work.week!) + 7 * 86_400_000;
-  return work.draft === 'new' && isOver && others.length > 0 && others.every(({ draft }) => draft !== 'new') &&
-    weeks.find(({ from }) => from === work.week)?.payment.status === 'not_ready';
+  const status = weeks.find(({ from }) => from === work.week)?.payment.status;
+  return work.draft === 'new' && others.length > 0 && others.every(({ draft }) => draft !== 'new') &&
+    // Marked by hand it stays ready for the team
+    (status === 'ready' || (status === 'not_ready' && isOver));
 }
 
 /** What a record still lacks. The agent looks for it by itself and asks only for the rest */
@@ -273,7 +275,7 @@ function serverFor(person: { id: string; name: string }, via: string) {
       return say([
         `Сохранено черновиком, id ${id}. Клиент этого пока не видит.`,
         ...(saved && kind === 'entry' && holdsPayment(page, id)
-          ? ['ВАЖНО, скажи человеку: эта неделя уже закончилась, и пока новая работа не показана, клиент не может отметить неделю оплаченной.'] : []),
+          ? ['ВАЖНО, скажи человеку: эта неделя ждёт оплаты, и пока новая работа не показана, клиент не видит сумму и не может отметить неделю оплаченной.'] : []),
         ...(saved ? remindOf(saved, areas) : []),
       ].join(' '));
     });

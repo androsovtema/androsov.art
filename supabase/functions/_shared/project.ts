@@ -515,13 +515,14 @@ const isRefusal = (answer: object): answer is Result => typeof (answer as Result
 
 /**
  * Changes one record; the history gets the name of who did it. `hidden`: only if the client does not see it.
- * `stamp`: only the version that was read, somebody else may be writing at this very moment
+ * `stamp`: only the version that was read, somebody else may be writing at this very moment.
+ * Answers with the new version, or with nothing when it was not allowed
  */
 async function change(access: Access, id: string, columns: Record<string, unknown>, { hidden = false, stamp = '' } = {}) {
   let query = db.from('records').update({ ...columns, ...authorOf(access) }).eq('project_id', access.project_id).eq('id', id);
   if (hidden) query = query.is('live', null);
   if (stamp) query = query.eq('updated_at', stamp);
-  return must(await query.select('id')).length > 0;
+  return must(await query.select('updated_at'))[0]?.updated_at as string | undefined;
 }
 
 const TASK_STATUSES = ['doing', 'next', 'waiting', 'paused', 'done'];
@@ -544,8 +545,14 @@ function mondayOf(day: string) {
   return date.toISOString().slice(0, 10);
 }
 
+/** The pictures with marks of the client, also those that are gone: a new picture must not get their marks */
+async function markedIn(record: string) {
+  const rows = must(await db.from('record_comments').select('item').eq('record_id', record).not('item', 'is', null));
+  return new Set(rows.map((row) => row.item as string));
+}
+
 /** The changed parts of a draft, or null when something does not fit */
-async function changesOf(access: Access, kind: Row['kind'], old: Partial<Content>, input: Input) {
+async function changesOf(access: Access, kind: Row['kind'], old: Partial<Content>, input: Input, marked = new Set<string>()) {
   const changes: Record<string, unknown> = {};
   const fields = Object(input.fields) as Input;
   for (const [name, limit] of Object.entries(EDITABLE[kind])) {
@@ -577,9 +584,9 @@ async function changesOf(access: Access, kind: Row['kind'], old: Partial<Content
       changes.answers = answers;
     }
   } else if (input.items !== undefined) {
-    changes.items = await arrangeItems(access.project_id, old.items ?? [], input.items);
+    changes.items = await arrangeItems(access.project_id, old.items ?? [], input.items, marked);
   } else if (input.add !== undefined || input.remove !== undefined) {
-    changes.items = await changeItems(access.project_id, old.items ?? [], input);
+    changes.items = await changeItems(access.project_id, old.items ?? [], input, marked);
   }
   if (kind === 'material' && input.cover !== undefined) {
     changes.cover = input.cover === null ? undefined : await coverOf(access.project_id, input.cover);
@@ -594,9 +601,10 @@ async function personOf(access: Access, kind: Row['kind'], id: unknown): Promise
   return kind !== 'entry' || isOwner(access) || person.id === access.person?.id ? person : FORBIDDEN;
 }
 
-/** A new draft of the person who is writing. Answers with its id */
+/** A new draft of the person who is writing. The page names it itself (`id`), to find it when the answer gets lost on the way */
 async function create(access: Access, input: Input): Promise<Result> {
   if (!access.person || typeof input.kind !== 'string' || !Object.hasOwn(BLANK, input.kind)) return BAD;
+  if (input.id !== undefined && !isUuid(input.id)) return BAD;
   const kind = input.kind as Row['kind'];
   const changes = await changesOf(access, kind, {}, input);
   if (!changes?.title || (kind === 'entry' && !changes.day)) return BAD;
@@ -611,14 +619,16 @@ async function create(access: Access, input: Input): Promise<Result> {
   // An agent whose connection broke sends the same again
   const same = known.find((one) => one.title === changes.title && one.day === (changes.day ?? null) && one.person_id === person.id);
   if (same) throw new Problem(`Такая запись уже есть, её id ${same.id}. Чтобы изменить её, передай этот id в record`);
-  const created = must(
-    await db.from('records').insert({
-      project_id: access.project_id, person_id: person.id, kind, week,
-      slug: `${kind}-${crypto.randomUUID()}`, position: (known[0]?.position ?? -1) + 1,
-      draft: { ...BLANK[kind], ...changes }, edited_at: new Date().toISOString(), ...authorOf(access),
-    }).select('id').single(),
-  );
-  return { status: 201, body: { id: created.id } };
+  const created = await db.from('records').insert({
+    ...(input.id !== undefined && { id: input.id }),
+    project_id: access.project_id, person_id: person.id, kind, week,
+    slug: `${kind}-${crypto.randomUUID()}`, position: (known[0]?.position ?? -1) + 1,
+    draft: { ...BLANK[kind], ...changes }, edited_at: new Date().toISOString(), ...authorOf(access),
+  }).select('id, updated_at').single();
+  // The first attempt has got through after all
+  if (created.error?.code === '23505') return CHANGED;
+  const { id, updated_at } = must(created);
+  return { status: 201, body: { id, stamp: updated_at } };
 }
 
 async function save(access: Access, input: Input): Promise<Result> {
@@ -627,7 +637,8 @@ async function save(access: Access, input: Input): Promise<Result> {
   // What an agent is asked about depends on the kind it has named
   if (input.kind !== undefined && input.kind !== row.kind) return NOT_FOUND;
   if (input.stamp !== undefined && input.stamp !== row.updated_at) return CHANGED;
-  const changes = await changesOf(access, row.kind, row.draft, input);
+  const marked = input.items !== undefined || input.add !== undefined ? await markedIn(row.id) : undefined;
+  const changes = await changesOf(access, row.kind, row.draft, input, marked);
   const person = input.person === undefined ? null : await personOf(access, row.kind, input.person);
   if (person && isRefusal(person)) return person;
   const isGiven = person !== null && person.id !== row.person_id;
@@ -637,15 +648,16 @@ async function save(access: Access, input: Input): Promise<Result> {
   if (week !== row.week && row.live) throw new Problem('Клиент видит эту работу, перенести её в другую неделю нельзя. Сначала её надо скрыть');
   // Neither is the author, and with them the sum changes
   if (isGiven && row.kind === 'entry' && row.live) throw new Problem('Клиент видит эту работу, поменять автора нельзя. Сначала её надо скрыть');
-  const saved = await change(
+  const stamp = await change(
     access, row.id,
     { draft: { ...row.draft, ...changes }, week, ...(isGiven && { person_id: person.id }), edited_at: new Date().toISOString() },
     { stamp: row.updated_at },
   );
-  if (!saved) return CHANGED;
+  if (!stamp) return CHANGED;
   // The database writes the history from the text only
   if (isGiven) await log(access, 'save', { record_id: row.id, detail: `${row.kind === 'task' ? 'делает' : 'автор'} ${person.name}` });
-  return open(access);
+  // Of what was written here: by now somebody else may have changed it again
+  return { status: 200, body: { ...(await open(access)).body as object, stamp } };
 }
 
 /** One-time addresses to upload files to */

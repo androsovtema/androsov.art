@@ -745,15 +745,18 @@ const desk: Desk = {
   image,
   areas: () => areas,
   areaClass: (area) => areaClass(area),
-  renew(fresh, id, isNew) {
+  renew(fresh, id, isNew, words) {
+    const record = fresh.records.find((one) => one.id === id)!;
+    // A forgotten work in a week that was already waiting for payment
+    const holds = record.draft === 'new' && data.weeks.some(({ from, payment }) => from === record.week && payment?.status === 'ready') &&
+      data.records.every((one) => one.id === id || one.week !== record.week || one.draft !== 'new');
     data = fresh;
-    const record = data.records.find((one) => one.id === id)!;
     if (isNew) goTo(record);
     else {
       draw();
       document.querySelector<HTMLElement>(`#record-${id} .tools button`)?.focus({ preventScroll: true });
     }
-    say(isNew ? 'Сохранено. Клиент пока не видит' : record.draft === 'changed' ? 'Сохранено. Клиент видит прежний вариант' : 'Сохранено');
+    say(words ?? (holds ? 'Сохранено. Пока не покажете, клиент не видит сумму этой недели' : isNew ? 'Сохранено. Клиент пока не видит' : record.draft === 'changed' ? 'Сохранено. Клиент видит прежний вариант' : 'Сохранено'));
   },
 };
 const openEditor = (kind: AnyRecord['kind'], options: Parameters<typeof editor.openEditor>[2] = {}) => () => {

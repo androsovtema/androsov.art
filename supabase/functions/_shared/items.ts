@@ -159,7 +159,7 @@ function checked(items: Item[]) {
 }
 
 /** `add` puts new items at the end or, with `replaces`, in the place of an old picture: its marks stay */
-export async function changeItems(project_id: string, old: Item[], input: { add?: unknown; remove?: unknown }): Promise<Item[]> {
+export async function changeItems(project_id: string, old: Item[], input: { add?: unknown; remove?: unknown }, marked: Set<string>): Promise<Item[]> {
   const add = (input.add ?? []) as Fields[];
   const remove = (input.remove ?? []) as string[];
   demand(Array.isArray(add) && Array.isArray(remove) && add.length <= MAX_NEW, `За один раз до ${MAX_NEW} новых картинок и файлов`);
@@ -175,7 +175,7 @@ export async function changeItems(project_id: string, old: Item[], input: { add?
       const picture = pictureOf(one, stored);
       const place = items.findIndex((item) => item.type === 'image' && item.id === one.replaces);
       demand(one.replaces === undefined || place >= 0, `Нет картинки «${one.replaces}», которую надо заменить`);
-      const id = place >= 0 ? (one.replaces as string) : freeId(picture, (id) => items.some((item) => item.type === 'image' && item.id === id));
+      const id = place >= 0 ? (one.replaces as string) : freeId(picture, (id) => marked.has(id) || items.some((item) => item.type === 'image' && item.id === id));
       const caption = one.caption === undefined && place >= 0 ? (items[place] as ImageItem).caption : captionOf(one.caption);
       const ready: Item = { type: 'image', id, caption, picture, ...(one.before ? { before: pictureOf(one.before as Fields, stored) } : {}) };
       if (place >= 0) items[place] = ready;
@@ -189,7 +189,7 @@ export async function changeItems(project_id: string, old: Item[], input: { add?
  * The whole list as it has to become, in its order; what is not named is taken away.
  * `keep` is the key of an item that stays, next to it stands what changes in it. The rest are new, as in `add`
  */
-export async function arrangeItems(project_id: string, old: Item[], list: unknown): Promise<Item[]> {
+export async function arrangeItems(project_id: string, old: Item[], list: unknown, marked: Set<string>): Promise<Item[]> {
   demand(Array.isArray(list) && list.length <= MAX_ITEMS && list.every((one) => one !== null && typeof one === 'object'), `Нужен список, до ${MAX_ITEMS} картинок и файлов`);
   const parts = list as Fields[];
   const known = new Map(old.map((item) => [keyOf(item), item]));
@@ -198,8 +198,8 @@ export async function arrangeItems(project_id: string, old: Item[], list: unknow
   const stored = await findStored(project_id, wantedIn(parts));
 
   const items: Item[] = [];
-  // Also the pictures that are taken away: the client's marks on them must not move to a new picture
-  const isTaken = (id: string) => known.has(id) || items.some((item) => item.type === 'image' && item.id === id);
+  // Also the pictures that are taken away, now or earlier: the client's marks on them must not move to a new picture
+  const isTaken = (id: string) => known.has(id) || marked.has(id) || items.some((item) => item.type === 'image' && item.id === id);
   for (const one of parts) {
     if (one.keep === undefined) {
       if (one.type === 'link') items.push(linkOf(one));

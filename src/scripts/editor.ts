@@ -13,8 +13,8 @@ type Kind = AnyRecord['kind'];
 export interface Desk {
   data: () => Project;
   ask: Ask;
-  /** Shows the fresh page and leads to the saved record */
-  renew: (fresh: Project, id: string, isNew: boolean) => void;
+  /** Shows the fresh page and leads to the saved record. `words`: when it is not simply saved */
+  renew: (fresh: Project, id: string, isNew: boolean, words?: string) => void;
   /** False when the person has thought better of it */
   publish: (records: AnyRecord[], own: HTMLElement) => Promise<boolean>;
   say: (words: string) => void;
@@ -24,7 +24,7 @@ export interface Desk {
   areaClass: (area: string) => string;
 }
 
-export const STATUSES = { doing: 'В работе', next: 'Дальше', waiting: 'Ждём клиента', paused: 'На паузе', done: 'Закрыта' };
+const STATUSES = { doing: 'В работе', next: 'Дальше', waiting: 'Ждём клиента', paused: 'На паузе', done: 'Закрыта' };
 /** Offered in every project, also in one where nothing has been done yet */
 const USUAL_AREAS = ['Графический дизайн', 'Сайт', 'Instagram'];
 const OTHER = 'Другое';
@@ -218,6 +218,14 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
   let isCoverChanged = isCopy && Boolean(cover);
   let isBusy = false;
   let isStopped = false;
+  let isSaved = false;
+  /** Pictures that are still being opened */
+  let opening = 0;
+  /** The page as it was after the last writing, null while nothing has been written */
+  let fresh: Project | null = null;
+  /** The name of a new record: when the answer to its creation gets lost, the record is found by it */
+  const newId = crypto.randomUUID();
+  let isCreateSent = false;
   const addresses: string[] = [];
   const addressOf = (file: File) => {
     const address = URL.createObjectURL(file);
@@ -253,13 +261,15 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
     problem.textContent = '';
     const good: File[] = [];
     const bad: string[] = [];
+    opening++;
     for (const [index, file] of files.entries()) {
       photoState.textContent = files.length > 1 ? `Открываю фото: ${index + 1} из ${files.length}` : 'Открываю фото…';
       await checkPicture(file).then(() => good.push(file), (error: Error) => bad.push(error.message));
     }
+    opening--;
     photoState.textContent = '';
     problem.textContent = bad.join('. ');
-    return good;
+    return isStopped ? [] : good;
   }
   const newSide = (file: File): Side => ({ file, url: addressOf(file) });
   async function addPhotos(files: File[]) {
@@ -521,7 +531,7 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
     kind === 'entry' && isShown && crew.length > 1 && mayGive && el('p', { className: 'quiet' }, 'Клиент видит эту работу. Чтобы поменять автора, сначала скройте её'),
   );
 
-  const hoursInput = el('input', { name: 'hours', inputMode: 'decimal', placeholder: '1,5', defaultValue: old?.hours === undefined || isCopy ? '' : numberFormat.format(old.hours), 'aria-label': 'Время в часах', autocomplete: 'off' });
+  const hoursInput = el('input', { name: 'hours', inputMode: 'decimal', defaultValue: old?.hours === undefined || isCopy ? '' : numberFormat.format(old.hours), 'aria-label': 'Время в часах', autocomplete: 'off' });
   const noteField = line('note', kind === 'entry' ? 'Почему без времени, для своих' : 'Подпись', old?.note ?? '', kind === 'entry' ? 100 : 200);
   const step = (by: number) => {
     hoursInput.value = numberFormat.format(Math.min(100, Math.max(0, Math.round(((hoursFrom(hoursInput.value) ?? 0) + by) * 10) / 10)));
@@ -672,7 +682,7 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
     return null;
   }
 
-  /** Only what has changed; a new record gets everything that is filled in */
+  /** What differs from the record on the server; a new one gets everything that is filled in */
   function changedFields() {
     const values: Record<string, unknown> = { title: written('title') };
     if (kind === 'material') values.note = written('note');
@@ -684,8 +694,8 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
         answers: written('answers').split('\n').map((one) => one.trim()).filter(Boolean),
       });
     }
-    if (isNew) return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null && value !== ''));
-    const was = { ...old, hours: old?.hours ?? null } as Record<string, unknown>;
+    if (!record) return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null && value !== ''));
+    const was = record.content as unknown as Record<string, unknown>;
     return Object.fromEntries(Object.entries(values).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(was[name] ?? (name === 'hours' ? null : name === 'answers' ? [] : ''))));
   }
 
@@ -751,16 +761,21 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
 
   function givenTo() {
     const id = chosen('person');
-    return id && crew.find((one) => one.id === id)?.name !== (isNew ? me : from!.person) ? { person: id } : {};
+    return id && crew.find((one) => one.id === id)?.name !== (record ? record.person : me) ? { person: id } : {};
   }
 
-  async function save(): Promise<Project> {
+  async function save() {
+    // The answer to the creation got lost, the record may be there all the same
+    if (!record && isCreateSent) {
+      fresh = await desk.ask<Project>('open');
+      record = fresh.records.find((one) => one.id === newId) ?? null;
+    }
     const fields = changedFields();
     const extra = { ...givenTo(), ...(isCoverChanged && { cover: cover ? ('url' in cover ? cover.stored : cover.file) : null }) };
     // On a material the first link is its main button, so a new one goes before the files
     const links = kind === 'material' && !rows.some((row) => row.type === 'link' && row.key) ? rows.toSorted((a, b) => Number(b.type === 'link') - Number(a.type === 'link')) : rows;
     const list = [...photos, ...links.filter((row) => row.type === 'file' || row.url.trim())];
-    let fresh: Project | null = null;
+    if (record && !areItemsChanged && !Object.keys({ ...fields, ...extra }).length) return;
 
     for (let isFirst = true, isWhole = false; !isWhole; isFirst = false) {
       goOn();
@@ -775,13 +790,21 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
       });
       isWhole = !areItemsChanged || (sent.length === list.length && !sent.some(({ isLate }) => isLate));
       const input = { fields: isFirst ? fields : {}, ...(isFirst && extra), ...(areItemsChanged && { items: sent.map(({ part }) => part) }) };
-      if (record) fresh = await desk.ask<Project>('save', { record: record.id, stamp: record.stamp, ...input });
-      else {
-        const { id } = await desk.ask<{ id: string }>('create', { kind, ...input });
+      const id = record?.id ?? newId;
+      let stamp: string;
+      if (record) {
+        const answer = await desk.ask<Project & { stamp: string }>('save', { record: id, stamp: record.stamp, ...input });
+        ({ stamp } = answer);
+        fresh = answer;
+      } else {
+        isCreateSent = true;
+        ({ stamp } = await desk.ask<{ stamp: string }>('create', { kind, id, ...input }));
         fresh = await desk.ask<Project>('open');
-        record = fresh.records.find((one) => one.id === id)!;
       }
-      record = fresh.records.find((one) => one.id === record!.id)!;
+      record = fresh.records.find((one) => one.id === id) ?? null;
+      if (isWhole) return;
+      // Somebody has already changed what was written here: the rest must not go over it
+      if (record?.stamp !== stamp) throw new Refusal(409, '');
       // From now on the server knows these parts by name, in the order they were sent
       const saved = record.kind === 'task' ? [] : record.content.items;
       sent.forEach(({ one, isLate }, index) => {
@@ -796,22 +819,29 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
         }
       });
     }
-    return fresh!;
   }
 
+  /** What has been written must be seen on the page, also when the rest of it failed or was stopped */
+  function showSaved() {
+    if (!fresh || !record) return;
+    const { id, content: { title } } = record;
+    const words = !isSaved ? `Сохранилась только часть. Откройте «${title}» и проверьте` : isStopped ? `«${title}» уже сохранено` : undefined;
+    desk.renew(fresh, id, isNew && !isStopped, words);
+  }
   async function end() {
     removeEventListener('beforeunload', warn);
     await close();
     for (const address of addresses) URL.revokeObjectURL(address);
+    showSaved();
   }
   const warn = (event: BeforeUnloadEvent) => {
-    if (isDirty) event.preventDefault();
+    if (isDirty || opening) event.preventDefault();
   };
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (isBusy) return;
-    const wrong = mistake();
+    const wrong: ReturnType<typeof mistake> = opening ? ['Подождите, фото ещё открываются', null] : mistake();
     if (wrong) {
       drawFoot();
       problem.textContent = wrong[0];
@@ -828,13 +858,12 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
     try {
       await upload();
       send.textContent = 'Сохраняю…';
-      const fresh = await save();
-      if (isStopped) return;
-      const { id } = record!;
-      await end();
-      desk.renew(fresh, id, isNew);
+      await save();
+      isSaved = true;
+      if (isStopped) showSaved();
+      else await end();
     } catch (error) {
-      if (error instanceof Stopped) return;
+      if (isStopped) return showSaved();
       isBusy = false;
       body.disabled = false;
       send.disabled = false;
@@ -855,7 +884,7 @@ export function openEditor(desk: Desk, kind: Kind, { from = null as AnyRecord | 
   drawCover();
   drawFoot();
   openSide(TITLES[kind][isNew ? 0 : 1], form, () => {
-    if (!isDirty) {
+    if (!isDirty && !opening) {
       removeEventListener('beforeunload', warn);
       return true;
     }

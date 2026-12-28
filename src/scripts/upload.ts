@@ -9,7 +9,8 @@ const THUMB_SIDE = 520;
 const LIGHT_BYTES = 700_000;
 const MAX_BYTES = 50 * 1024 * 1024;
 const PLAIN = ['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml'];
-export const PICTURES = `${PLAIN.join()},image/heic,image/heif,image/avif`;
+/** Without HEIC: then the iPhone itself gives a JPEG instead of it */
+export const PICTURES = `${PLAIN.join()},image/avif`;
 
 /** Says in words what is wrong with a file */
 export class Unfit extends Error {}
@@ -43,7 +44,7 @@ function openInElement(file: Blob): Promise<Opened> {
     };
     image.onerror = () => {
       URL.revokeObjectURL(address);
-      reject(new Unfit('Браузер не открывает этот формат'));
+      reject(new Unfit('браузер не открывает этот формат'));
     };
     image.src = address;
   });
@@ -87,7 +88,7 @@ function shrink({ source, width, height }: Drawn, side: number) {
 
 const encode = (canvas: HTMLCanvasElement, type: string, quality: number) =>
   new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Unfit('Не получилось уменьшить картинку'))), type, quality);
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Unfit('не получилось уменьшить картинку. Сохраните её поменьше и замените'))), type, quality);
   });
 
 /** Safari cannot write WebP and gives a PNG instead: a photograph is lighter as a JPEG then */
@@ -117,8 +118,17 @@ async function put(address: string, type: string, blob: Blob) {
     if (response?.ok) return;
     // The first attempt has reached the storage after all
     if (response && /duplicate|exists/i.test(await response.text())) return;
-    if (attempt === 3) throw new Unfit('Файл не загрузился. Проверьте интернет и нажмите «Сохранить» ещё раз: загруженное не потеряется');
+    if (attempt === 3) throw new Unfit('файл не загрузился. Проверьте интернет и нажмите «Сохранить» ещё раз: загруженное не потеряется');
     await wait(1000 * attempt);
+  }
+}
+
+/** Many files go at once: the words must say which of them */
+async function naming<T>({ name }: File, work: () => Promise<T>) {
+  try {
+    return await work();
+  } catch (error) {
+    throw error instanceof Unfit ? new Unfit(`${name}: ${error.message}`) : error;
   }
 }
 
@@ -134,7 +144,7 @@ async function send(ask: Ask, parts: { name: string; blob: Blob }[]) {
 }
 
 /** Sends a picture with its light copies */
-export async function sendPicture(file: File, ask: Ask): Promise<Stored> {
+export const sendPicture = (file: File, ask: Ask) => naming(file, async (): Promise<Stored> => {
   const opened = await openPicture(file);
   try {
     const { width, height } = opened;
@@ -160,15 +170,15 @@ export async function sendPicture(file: File, ask: Ask): Promise<Stored> {
   } finally {
     opened.close();
   }
-}
+});
 
-export async function sendFile(file: File, ask: Ask) {
+export const sendFile = (file: File, ask: Ask) => naming(file, async () => {
   const [stored] = await send(ask, [{ name: file.name, blob: file }]);
   return stored!;
-}
+});
 
 /** A cover is only its small copy */
-export async function sendCover(file: File, ask: Ask) {
+export const sendCover = (file: File, ask: Ask) => naming(file, async () => {
   const opened = await openPicture(file);
   try {
     const { width, height } = opened;
@@ -179,4 +189,4 @@ export async function sendCover(file: File, ask: Ask) {
   } finally {
     opened.close();
   }
-}
+});

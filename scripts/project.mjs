@@ -395,21 +395,23 @@ const commands = {
       console.log(`Ставка ${amount} с ${from_day} убрана: её нет в project.json`);
     }
 
-    const isEditedOnPage = ({ slug, draft }) =>
+    const isEditedOnPage = ({ slug, draft, person, week }) =>
       flag !== '--force' && known.some((old) =>
-        old.slug === slug && (old.deleted_at || (old.edited_at && !isDeepStrictEqual(old.draft, draft))));
+        old.slug === slug && (old.deleted_at || (old.edited_at &&
+          (!isDeepStrictEqual(old.draft, draft) || old.person_id !== idOf(person) || old.week !== week))));
     const kept = input.records.filter(isEditedOnPage);
     await upsert('records', 'project_id,slug', input.records.filter((record) => !kept.includes(record)).map(({ person, ...record }) => ({
       ...record, project_id: project.id, person_id: idOf(person), deleted_at: null, edited_at: null,
       ...BY_SCRIPT,
     })));
-    for (const { slug, draft } of kept) {
-      const { draft: old, deleted_at } = known.find((record) => record.slug === slug);
+    for (const { slug, draft, person } of kept) {
+      const { draft: old, deleted_at, person_id } = known.find((record) => record.slug === slug);
       if (deleted_at) {
         console.log(`«${slug}» убрали на странице, не возвращаю. Вернуть можно там же, в «Истории»`);
         continue;
       }
       const fields = Object.keys({ ...old, ...draft }).filter((name) => !isDeepStrictEqual(old[name], draft[name]));
+      if (person_id !== idOf(person)) fields.push('автор');
       console.log(`«${slug}» правили на странице, не трогаю. Отличается: ${fields.join(', ')}`);
     }
     if (input.payments?.length) {
