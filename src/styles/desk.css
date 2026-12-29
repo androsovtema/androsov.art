@@ -126,6 +126,12 @@ body:has(.desk) {
   font-size: 16px;
 }
 
+.pop .apart:not(:first-child) {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+}
+
 /* ---------- screens ---------- */
 
 .screen-head {
@@ -652,6 +658,50 @@ body:has(.desk) {
 
 .foot > .problem {
   flex-basis: 100%;
+}
+
+.mates > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 20px;
+  min-height: 62px;
+  padding-block: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.mates > li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.mates .check {
+  flex: 1;
+}
+
+.price,
+.later {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#editor .price input {
+  width: 96px;
+  text-align: right;
+}
+
+.later {
+  flex-basis: 100%;
+  justify-content: flex-end;
+}
+
+#editor .later input {
+  width: 190px;
+}
+
+:is(.price, .later)[hidden] {
+  display: none;
 }
 
 .checks + .checks {

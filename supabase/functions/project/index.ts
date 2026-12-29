@@ -1,6 +1,6 @@
 // The door of the page. A client sends the key from the link, a person of the team sends the sign-in.
 import { db } from '../_shared/db.ts';
-import { accessByKey, accessOf, accountOf, handle, type Input, NOT_FOUND, projectsOf, type Result } from '../_shared/project.ts';
+import { accessByKey, accessOf, accountOf, handle, type Input, matesOf, NOT_FOUND, projectsOf, type Result, startProject } from '../_shared/project.ts';
 
 /** Enough for a long text with 60 pictures and their captions */
 const MAX_REQUEST = 64_000;
@@ -27,8 +27,10 @@ async function answer(input: Input): Promise<Result> {
   if (!account || account.agent) return SIGN_IN;
   if (!account.person) return NOT_INVITED;
   if (input.action === 'projects') {
-    return { status: 200, body: { me: account.person.name, projects: await projectsOf(account.person) } };
+    const [projects, people] = await Promise.all([projectsOf(account.person), matesOf(account.person)]);
+    return { status: 200, body: { me: account.person.name, projects, people } };
   }
+  if (input.action === 'start') return startProject(account.person, input);
   const access = await accessOf(account.person, input.project);
   return access ? handle(access, input) : NOT_FOUND;
 }

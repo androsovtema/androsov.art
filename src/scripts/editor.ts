@@ -45,7 +45,7 @@ document.body.append(dialog);
 /** False keeps the panel: something in it is not saved */
 let mayLeave = () => true;
 
-function openSide(title: string, form: HTMLFormElement, may: () => boolean) {
+export function openSide(title: string, form: HTMLFormElement, may: () => boolean) {
   mayLeave = may;
   dialog.setAttribute('aria-label', title);
   dialog.replaceChildren(form);
@@ -61,7 +61,7 @@ function shut() {
   document.documentElement.classList.remove('locked');
 }
 /** Over when the browser is back at the page: only then its address may change */
-function close() {
+export function close() {
   shut();
   return new Promise<void>((resolve) => {
     if (!history.state?.side) return resolve();
@@ -69,7 +69,7 @@ function close() {
     history.back();
   });
 }
-const leave = () => {
+export const leave = () => {
   if (dialog.open && mayLeave()) void close();
 };
 
@@ -92,7 +92,7 @@ dialog.addEventListener('pointerdown', (event) => {
   if (event.target === dialog) leave();
 });
 
-const head = (title: string) =>
+export const head = (title: string) =>
   el('header', {}, el('h2', {}, title), el('button', { type: 'button', className: 'square', onclick: leave, 'aria-label': 'Закрыть' }, icon('close')));
 
 // ---------- parts of the forms ----------
@@ -100,7 +100,7 @@ const head = (title: string) =>
 const small = (label: Child, onclick: () => void, name?: string) =>
   el('button', { type: 'button', className: 'link', onclick, ...(name && { 'aria-label': name }) }, label);
 
-function line(name: string, label: string, value: string, limit: number, rows = 1) {
+export function line(name: string, label: string, value: string, limit: number, rows = 1) {
   const field = rows > 1
     ? el('textarea', { name, rows, maxLength: limit, defaultValue: value })
     : el('input', { name, maxLength: limit, defaultValue: value, autocomplete: 'off' });
@@ -113,7 +113,7 @@ const chips = (name: string, options: { value: string; label?: string; className
     el('label', { className: one.className ?? '' }, el('input', { type: 'radio', name, value: one.value, defaultChecked: one.value === value, disabled: isLocked }), one.label ?? one.value)));
 const group = (label: string, ...children: Child[]) => el('fieldset', { className: 'field' }, el('legend', {}, label), ...children);
 
-const today = () => {
+export const today = () => {
   const now = new Date();
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 };

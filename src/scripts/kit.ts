@@ -161,6 +161,7 @@ export const textButton = (label: string, onclick: () => void) =>
 
 const ICONS = {
   plus: 'M12 5v14M5 12h14',
+  settings: 'M4 8h8M18 8h2M4 16h2M12 16h8M12 8a3 3 0 106 0 3 3 0 10-6 0M6 16a3 3 0 106 0 3 3 0 10-6 0',
   menu: 'M4 7h16M4 12h16M4 17h16',
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   more: 'M5 12h.01M12 12h.01M19 12h.01',

@@ -155,6 +155,18 @@ export async function projectsOf(person: { id: string }) {
   return rows.map(({ role, projects }) => ({ ...projects, role })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Whom this person works with already, this person first: only they can be asked into another project */
+export async function matesOf(person: { id: string; name: string }) {
+  const own = must(await db.from('members').select('project_id').eq('person_id', person.id)).map((row) => row.project_id);
+  const rows = must(
+    // Without an email the way in is closed for them
+    await db.from('members').select('people!inner(id, name)').in('project_id', own).not('people.email', 'is', null).limit(1000),
+  ) as unknown as { people: { id: string; name: string } }[];
+  const others = new Map(rows.map(({ people }) => [people.id, people]));
+  others.delete(person.id);
+  return [{ id: person.id, name: person.name }, ...[...others.values()].sort((a, b) => a.name.localeCompare(b.name))];
+}
+
 export async function accessOf(person: { id: string; name: string }, slug: unknown, via: string | null = null): Promise<Access | null> {
   if (typeof slug !== 'string') return null;
   const { data, error } = await db
@@ -812,19 +824,178 @@ async function clientLinks(access: Access, input: Input): Promise<Result> {
   return { status: 200, body: { links, ...(key && { key }) } };
 }
 
-const TEAM_ACTIONS: Record<string, (access: Access, input: Input) => Promise<Result>> = {
-  create, save, uploads, publish, hide, remove, history, restore, done: closeComment, pay: setPayment, links: clientLinks,
+// ---------- the project itself ----------
+
+const MAX_RATE = 10_000;
+const MAX_CREW = 20;
+/** The first rate counts for all works, also for those done before the project was started here */
+const FIRST_DAY = '2000-01-01';
+const lineOf = (value: unknown, limit: number) => (typeof value === 'string' ? cleanText(value.replace(/\s+/g, ' '), limit) : null);
+const isUnique = (list: string[]) => new Set(list).size === list.length;
+
+interface Mate {
+  id: string;
+  /** per hour, only when it is to change */
+  rate?: number;
+  /** from which day; without it from today */
+  since?: string;
+}
+interface Settings {
+  name?: string;
+  client?: string;
+  /** who joins or gets another rate */
+  crew: Mate[];
+  /** who leaves */
+  gone: string[];
+}
+/** Null when something does not fit */
+function settingsFrom({ name, client, crew = [], gone = [] }: Input): Settings | null {
+  const words = { ...(name !== undefined && { name: lineOf(name, 80) }), ...(client !== undefined && { client: lineOf(client, 60) }) };
+  if (Object.values(words).includes(null)) return null;
+  if (!Array.isArray(crew) || !Array.isArray(gone) || crew.length + gone.length > MAX_CREW || !gone.every(isUuid)) return null;
+  // Somebody is already in tomorrow
+  const latest = new Date(Date.now() + DAY_MS).toISOString().slice(0, 10);
+  const mates = crew.map((one): Mate | null => {
+    const { id, rate, since } = Object(one) as Input;
+    if (!isUuid(id) || (since !== undefined && !(isDay(since) && since >= FIRST_DAY && since <= latest))) return null;
+    if (rate !== undefined && !(typeof rate === 'number' && rate >= 0 && rate <= MAX_RATE)) return null;
+    return { id, ...(rate !== undefined && { rate: Math.round(rate * 100) / 100 }), ...(since !== undefined && { since }) };
+  }).filter((one) => one !== null);
+  if (mates.length !== crew.length || !isUnique([...mates.map(({ id }) => id), ...gone])) return null;
+  return { ...words, crew: mates, gone } as Settings;
+}
+
+const LATIN: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r',
+  с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
 };
+/** The name of the project in the address; it stays when the project is renamed, so links and agents keep working */
+const slugOf = (name: string) =>
+  name.toLowerCase().normalize('NFC').replace(/[а-яё]/g, (letter) => LATIN[letter]!).normalize('NFD').replace(/\p{M}/gu, '')
+    .replace(/[^a-z0-9]+/g, '-').slice(0, 34).replace(/^-|-$/g, '');
+
+const dayWords = (day: string) => new Date(day).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+interface Known {
+  id: string;
+  slug: string;
+  name: string;
+}
+const membershipsOf = async (person: { id: string }) =>
+  (must(await db.from('members').select('projects!inner(id, slug, name)').eq('person_id', person.id)) as unknown as { projects: Known }[])
+    .map(({ projects }) => projects);
+
+/** Two projects with one name cannot be told apart in the list */
+function refuseSameName(known: Known[], id: string, name: string | undefined) {
+  const same = known.find((one) => one.id !== id && one.name.toLowerCase() === name?.toLowerCase());
+  if (same) throw new Problem(`У вас уже есть проект «${same.name}». Назовите этот иначе`);
+}
+
+/** What is new in the settings and how the history tells about it. `team` and `rates`: as it is now, `mates`: who may join */
+function compare(person: { id: string }, wanted: Settings, team: Person[], rates: Rate[], mates: Pick<Person, 'id' | 'name'>[]) {
+  const today = new Date().toISOString().slice(0, 10);
+  const notes: string[] = [];
+  const crew: (Mate & { joins: boolean })[] = [];
+  for (const { id, rate, since = today } of wanted.crew) {
+    const member = team.find((one) => one.id === id);
+    const mate = member ?? mates.find((one) => one.id === id);
+    if (!mate) return null;
+    if (!member) notes.push(`${mate.name} теперь в проекте`);
+    const own = rates.filter((one) => one.person_id === id);
+    // A repeated request finds everything as it asks
+    const isSame = Number(rateOn(own, id, since)?.amount) === rate && !own.some((one) => one.from_day > since);
+    const isNew = rate !== undefined && !isSame;
+    if (isNew) notes.push(`${mate.name}: ${String(rate).replace('.', ',')} $ в час${own.length ? ` с ${dayWords(since)}` : ''}`);
+    if (isNew || !member) crew.push({ id, joins: !member, ...(isNew && { rate, since: own.length ? since : FIRST_DAY }) });
+  }
+  const gone = team.filter(({ id }) => wanted.gone.includes(id));
+  if (gone.some(({ id }) => id === person.id)) throw new Problem('Себя из проекта убрать нельзя');
+  notes.push(...gone.map(({ name }) => `${name} больше не в проекте`));
+  return { crew, gone, notes };
+}
+
+/** The name, the client, who works here and for how much. The client sees the names at once: they are not a part of any draft */
+async function settings(access: Access, input: Input): Promise<Result> {
+  if (!isOwner(access)) return FORBIDDEN;
+  const wanted = settingsFrom(input);
+  if (!wanted) return BAD;
+  const person = access.person!;
+  // A link opens this project only: it must not tell about the others of the same person
+  const isByLink = access.link !== null;
+  const [team, rates, known, mates] = await Promise.all([
+    findTeam(access.project_id), findRates(access), isByLink ? [] : membershipsOf(person), isByLink ? [] : matesOf(person),
+  ]);
+  const { name: old_name, client: old_client } = access.projects;
+  const name = wanted.name === old_name ? undefined : wanted.name;
+  const client = wanted.client === old_client ? undefined : wanted.client;
+  refuseSameName(known, access.project_id, name);
+  // A day is chosen for another rate of a member; if they are not here any more, the page is out of date
+  if (wanted.crew.some(({ id, since }) => since && !team.some((one) => one.id === id))) return CHANGED;
+  const changes = compare(person, wanted, team, rates, mates);
+  if (!changes) return BAD;
+  const notes = [
+    ...(name ? [`название было «${old_name}», стало «${name}»`] : []),
+    ...(client ? [`клиент был «${old_client ?? ''}», стал «${client}»`] : []),
+    ...changes.notes,
+  ];
+  if (notes.length) {
+    const { error } = await db.rpc('set_project', {
+      project: access.project_id, person: person.id, new_slug: null, new_name: name ?? null, new_client: client ?? null,
+      crew: changes.crew, gone: changes.gone.map(({ id }) => id), notes,
+    });
+    if (error?.code === '42501') return FORBIDDEN;
+    if (error?.code === '23503' && error.message.includes('"rates"')) return CHANGED;
+    // Works, tasks and materials point to their author, also those that were removed
+    if (error?.code === '23503') throw new Problem(`Убрать нельзя, в проекте есть записи: ${changes.gone.map((one) => one.name).join(', ')}`);
+    if (error) throw error;
+  }
+  return open({ ...access, projects: { name: name ?? old_name, client: client ?? old_client } });
+}
+
+/**
+ * A new project of the person who starts it. The page names it itself (`id`), so a repeated request makes no second one.
+ * The address always has an ending: without it a taken name would tell about a project of somebody else
+ */
+export const startProject = (person: { id: string; name: string }, input: Input) => explained(async () => {
+  const wanted = settingsFrom(input);
+  if (!isUuid(input.id) || !wanted?.name || !wanted.client || wanted.gone.length) return BAD;
+  const known = await membershipsOf(person);
+  const mine = known.find((one) => one.id === input.id);
+  // The page repeats the very same request until it has the answer
+  if (mine) return { status: 201, body: { slug: mine.slug } };
+  refuseSameName(known, input.id, wanted.name);
+  const changes = compare(person, wanted, [{ ...person, role: 'owner' }], [], await matesOf(person));
+  if (!changes) return BAD;
+  const slug = `${slugOf(wanted.name) || 'project'}-${crypto.randomUUID().slice(0, 5)}`;
+  const { error } = await db.rpc('set_project', {
+    project: input.id, person: person.id, new_slug: slug, new_name: wanted.name, new_client: wanted.client,
+    crew: changes.crew, gone: [], notes: ['создан', ...changes.notes],
+  });
+  // The first attempt is still on its way, or somebody has this address already: one more press puts it right
+  if (error?.code === '23505') return CHANGED;
+  if (error) throw error;
+  return { status: 201, body: { slug } };
+});
+
+const TEAM_ACTIONS: Record<string, (access: Access, input: Input) => Promise<Result>> = {
+  create, save, uploads, publish, hide, remove, history, restore, done: closeComment, pay: setPayment, links: clientLinks, settings,
+};
+
+/** What a person can put right is said in words */
+async function explained(run: () => Promise<Result>): Promise<Result> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof Problem) return { status: 400, body: { problem: error.message } };
+    throw error;
+  }
+}
 
 export async function handle(access: Access, input: Input): Promise<Result> {
   if (typeof input.action === 'string' && Object.hasOwn(TEAM_ACTIONS, input.action)) {
     if (!access.manage) return NOT_FOUND;
-    try {
-      return await TEAM_ACTIONS[input.action]!(access, input);
-    } catch (error) {
-      if (error instanceof Problem) return { status: 400, body: { problem: error.message } };
-      throw error;
-    }
+    const run = TEAM_ACTIONS[input.action]!;
+    return explained(() => run(access, input));
   }
   switch (input.action) {
     case 'open':

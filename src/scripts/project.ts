@@ -40,6 +40,8 @@ const key = place.length > 40 ? place : null;
 /** Opened without a key: the sign-in, the person's projects and which of them is on the screen */
 let account: typeof import('./account') | null = null;
 let projects: { slug: string; name: string }[] = [];
+/** Whom this person works with, this person first */
+let people: { id: string; name: string }[] = [];
 let project = '';
 let data: Project;
 
@@ -64,7 +66,7 @@ function explain(error: unknown, special: Record<number, string> = {}) {
   if (special[status]) return special[status];
   if (error instanceof Refusal && error.problem) return error.problem;
   if (status === 401) return 'Вход закончился. Обновите страницу и войдите снова';
-  if (status === 403 && data.manage) return 'Это может только автор работы или владелец проекта';
+  if (status === 403 && data?.manage) return 'Это может только автор работы или владелец проекта';
   if (status === 403) return 'Это просмотр. Ответы и отметки работают по ссылке клиента';
   if (status === 429) return 'Слишком много комментариев подряд. Подождите минуту и отправьте ещё раз';
   return 'Не отправилось. Проверьте интернет и попробуйте ещё раз';
@@ -705,6 +707,8 @@ interface Action {
   sign: Parameters<typeof icon>[0];
   label: string;
   run: () => void | Promise<void>;
+  /** a line above it: what follows is of another kind */
+  isApart?: boolean;
 }
 /** A button with a short list under it. The browser itself closes the list on Esc and on a press outside */
 function menuButton(className: string, label: string, face: Child[], actions: () => Action[]) {
@@ -715,8 +719,8 @@ function menuButton(className: string, label: string, face: Child[], actions: ()
   list.addEventListener('beforetoggle', (event) => {
     if (event.newState !== 'open') return removeEventListener('scroll', hide);
     const own = actions();
-    list.replaceChildren(...own.map(({ sign, label, run }) =>
-      el('button', { type: 'button', onclick: () => {
+    list.replaceChildren(...own.map(({ sign, label, run, isApart }) =>
+      el('button', { type: 'button', className: isApart ? 'apart' : '', onclick: () => {
         hide();
         void attempt(run);
       } }, icon(sign), label)));
@@ -774,6 +778,23 @@ const additions = (): Action[] => [
   { sign: 'now', label: 'Задачу', run: openEditor('task') },
   { sign: 'box', label: 'Материал', run: openEditor('material') },
 ];
+
+/** The name, the client, the people and the rates of a new project or of the one on the screen */
+async function openProject(isNew: boolean) {
+  if (hasUnsent()) throw new Unsent();
+  const { openProject } = await import('./settings');
+  const door = { ask, explain, people };
+  if (isNew) return openProject(door, null, (slug) => location.assign(`#${slug}`));
+  const { project: name, client, crew = [], me = '', records } = data;
+  const now = { name, client, crew, me, authors: new Set(records.map(({ person }) => person)), isSeen: records.some(({ draft }) => draft !== 'new') };
+  openProject(door, now, (fresh) => {
+    data = fresh as Project;
+    projects = projects.map((one) => (one.slug === project ? { ...one, name: data.project } : one));
+    draw();
+    root.querySelector<HTMLElement>('.menu .project')?.focus({ preventScroll: true });
+    say('Сохранено');
+  });
+}
 
 async function hideRecord(record: AnyRecord) {
   const lost = record.state === 'accepted' ? '. Отметка «Принято» сотрётся' : '';
@@ -871,14 +892,18 @@ function menuView() {
     return item(sign, label, () => goScreen(key as Screen), count, key === screen);
   });
   const others = projects.filter(({ slug }) => slug !== project);
+  const doors = (): Action[] => [
+    ...others.map(({ slug, name }): Action => ({ sign: 'box', label: name, run: () => location.assign(`#${slug}`) })),
+    ...(account ? [{ sign: 'plus', label: 'Новый проект', isApart: others.length > 0, run: () => openProject(true) } as const] : []),
+    ...(data.owner ? [{ sign: 'settings', label: 'Настройки этого проекта', run: () => openProject(false) } as const] : []),
+  ];
   const sight = !seen ? 'Клиент пока ничего не видит' : meant.some((record) => record.draft) ? `Клиент видит ${seen} из ${meant.length}` : 'Клиент видит всё';
 
   return el(
     'nav',
     { className: 'menu', id: 'menu', popover: 'auto', 'aria-label': 'Меню проекта' },
-    others.length
-      ? menuButton('item project', `${name}. Другие проекты`, [el('span', {}, name), icon('chevron')], () =>
-        others.map(({ slug, name }) => ({ sign: 'box', label: name, run: () => location.assign(`#${slug}`) })))
+    doors().length
+      ? menuButton('item project', `${name}. Проекты и настройки`, [el('span', {}, name), icon('chevron')], doors)
       : el('p', { className: 'item project' }, name),
     menuButton('button strong', 'Добавить', [icon('plus'), 'Добавить'], additions),
     ...screens,
@@ -1194,7 +1219,7 @@ interface Step {
 const STEPS: Record<string, string> = {
   create: 'Добавлено', save: 'Изменено', publish: 'Показано клиенту', hide: 'Скрыто от клиента', remove: 'Удалено',
   restore: 'Возвращено', done: 'Комментарий закрыт', undone: 'Комментарий снова открыт', pay: 'Оплата',
-  reply: 'Ответ на комментарий', allow: 'Человек ответил агенту', link: 'Создана ссылка для клиента', unlink: 'Отключена ссылка для клиента',
+  project: 'Проект', reply: 'Ответ на комментарий', allow: 'Человек ответил агенту', link: 'Создана ссылка для клиента', unlink: 'Отключена ссылка для клиента',
 };
 const TITLES_IN_SIGHT = 3;
 
@@ -1208,6 +1233,7 @@ function openHistory() {
       return `неделя ${formatWeek(week)}, ${PAYMENT_LABELS[status].toLowerCase()}`;
     }
     if (action === 'allow') return `«${detail}»`;
+    if (action === 'project') return steps.map((step) => step.detail).toReversed().join('; ');
     if (!title) return '';
     return steps.length > TITLES_IN_SIGHT ? plural(steps.length, 'запись', 'записи', 'записей') : steps.map((step) => `«${step.title}»`).join(', ');
   };
@@ -1766,6 +1792,7 @@ function showProjects() {
     el('h1', {}, projects.length ? 'Мои проекты' : 'Проектов пока нет'),
     projects.length > 0 && el('ul', { className: 'projects' }, ...projects.map(({ slug, name }) =>
       el('li', {}, el('a', { href: `#${slug}` }, name)))),
+    el('button', { type: 'button', className: projects.length ? 'button' : 'button strong', onclick: pressed(() => openProject(true)) }, icon('plus'), 'Новый проект'),
     actionButton('Выйти', leave, 'link'),
   );
 }
@@ -1775,7 +1802,7 @@ async function enter() {
   account = await import('./account');
   if (account.isRefused) return showStranger(), false;
   if (!(await account.token())) return showSignIn(), false;
-  ({ projects } = await ask<{ projects: typeof projects }>('projects'));
+  ({ projects, people } = await ask<{ projects: typeof projects; people: typeof people }>('projects'));
   const only = projects.length === 1 && !place ? projects[0]!.slug : place;
   if (!projects.some(({ slug }) => slug === only)) return showProjects(), false;
   project = only;

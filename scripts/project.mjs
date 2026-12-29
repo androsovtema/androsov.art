@@ -10,7 +10,7 @@ import sharp from 'sharp';
 
 const HELP = `
   push <папка> [--check | --force]    отправить project.json черновиком (--check: только проверить,
-                                      --force: затереть и то, что правили на странице)
+                                      --force: затереть и то, что правили на странице, и настройки проекта)
   status <проект>                     что ждёт публикации
   publish <проект> <что>...           показать клиенту: all, неделя ГГГГ-ММ-ДД или имена записей
   unpublish <проект> <имя>...         убрать записи у клиента, черновик остаётся
@@ -362,18 +362,39 @@ const commands = {
       return;
     }
 
-    const [project] = await upsert('projects', 'slug', input.project);
-    // Takes minutes, so it goes before the look at what has been changed on the page meanwhile
-    const uploaded = await input.files.upload(project.id);
+    // The name, the client and the rates may have been changed on the page: then the page is right
+    const [old] = await select('projects', { slug: `eq.${input.project.slug}` });
+    const byHand = old && flag !== '--force' ? await select('journal', { project_id: `eq.${old.id}`, action: 'eq.project', limit: 1 }) : [];
+    const isRunByHand = byHand.length > 0;
+    if (isRunByHand) console.log('Название, клиента, людей и ставки меняли на странице, не трогаю');
+    check(isRunByHand || input.people.some(({ role }) => role === 'owner'), 'Нужен владелец: "role": "owner" хотя бы у одного человека');
+    const [project] = isRunByHand ? [old] : await upsert('projects', 'slug', input.project);
     const people = await upsert('people', 'slug', input.people.map(({ slug, name }) => ({ slug, name })));
     const idOf = (slug) => people.find((person) => person.slug === slug).id;
-    await upsert('members', 'project_id,person_id', input.people.map(({ slug, role = 'member' }, position) => ({
-      project_id: project.id, person_id: idOf(slug), role, position,
-    })));
-    const rates = input.people.flatMap(({ slug, rates = [] }) => rates.map(({ from, amount }) => ({
+    const members = isRunByHand ? await select('members', { project_id: `eq.${project.id}`, select: 'person_id' }) : [];
+    const newcomers = input.people.filter(({ slug }) => !members.some(({ person_id }) => person_id === idOf(slug)));
+    // Who has not been invited yet cannot be found on the page. The others may have been taken out there on purpose
+    const removed = newcomers.filter(({ slug }) => isRunByHand && people.find((person) => person.slug === slug).email);
+    check(!removed.length, `Нет в проекте: ${removed.map(({ name }) => name).join(', ')}. Добавь на странице, в настройках проекта`);
+    if (newcomers.length) {
+      await upsert('members', 'project_id,person_id', newcomers.map(({ slug, role = 'member' }, index) => ({
+        project_id: project.id, person_id: idOf(slug), role, position: members.length + index,
+      })));
+    }
+    const rates = newcomers.flatMap(({ slug, rates = [] }) => rates.map(({ from, amount }) => ({
       project_id: project.id, person_id: idOf(slug), from_day: from, amount,
     })));
     if (rates.length) await upsert('rates', 'project_id,person_id,from_day', rates);
+    const stored = isRunByHand ? [] : await select('rates', { project_id: `eq.${project.id}`, select: 'person_id,from_day,amount' });
+    for (const { person_id, from_day, amount } of stored) {
+      if (rates.some((rate) => rate.person_id === person_id && rate.from_day === from_day)) continue;
+      await api(table('rates', {
+        project_id: `eq.${project.id}`, person_id: `eq.${person_id}`, from_day: `eq.${from_day}`,
+      }), { method: 'DELETE' });
+      console.log(`Ставка ${amount} с ${from_day} убрана: её нет в project.json`);
+    }
+    // Takes minutes, so it goes after the settings and before the look at what has been changed on the page meanwhile
+    const uploaded = await input.files.upload(project.id);
 
     const known = await select('records', {
       project_id: `eq.${project.id}`, select: 'slug,kind,week,person_id,published_at,deleted_at,edited_at,draft',
@@ -385,14 +406,6 @@ const commands = {
         !old || (old.kind === kind && old.week === week && old.person_id === idOf(person)),
         `«${slug}» уже у клиента: неделю, автора и вид менять нельзя. Сначала unpublish ${input.project.slug} ${slug}`,
       );
-    }
-    const stored = await select('rates', { project_id: `eq.${project.id}`, select: 'person_id,from_day,amount' });
-    for (const { person_id, from_day, amount } of stored) {
-      if (rates.some((rate) => rate.person_id === person_id && rate.from_day === from_day)) continue;
-      await api(table('rates', {
-        project_id: `eq.${project.id}`, person_id: `eq.${person_id}`, from_day: `eq.${from_day}`,
-      }), { method: 'DELETE' });
-      console.log(`Ставка ${amount} с ${from_day} убрана: её нет в project.json`);
     }
 
     const isEditedOnPage = ({ slug, draft, person, week }) =>
