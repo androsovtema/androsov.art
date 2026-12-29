@@ -33,7 +33,7 @@ function readPlace() {
     return place;
   }
 }
-/** The team's address also says which screen is open: intense/now */
+/** The team's address also says which screen is open: project/now */
 const [place = '', view = ''] = readPlace().split('/');
 /** A key is longer than any name of a project, also when it was copied without its end */
 const key = place.length > 40 ? place : null;
