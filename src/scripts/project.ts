@@ -754,13 +754,14 @@ const desk: Desk = {
     // A forgotten work in a week that was already waiting for payment
     const holds = record.draft === 'new' && data.weeks.some(({ from, payment }) => from === record.week && payment?.status === 'ready') &&
       data.records.every((one) => one.id === id || one.week !== record.week || one.draft !== 'new');
+    const isLate = isNew && data.weeks.some(({ from, payment }) => from === record.week && payment?.status === 'paid');
     data = fresh;
     if (isNew) goTo(record);
     else {
       draw();
       document.querySelector<HTMLElement>(`#record-${id} .tools button`)?.focus({ preventScroll: true });
     }
-    say(words ?? (holds ? 'Сохранено. Пока не покажете, клиент не видит сумму этой недели' : isNew ? 'Сохранено. Клиент пока не видит' : record.draft === 'changed' ? 'Сохранено. Клиент видит прежний вариант' : 'Сохранено'));
+    say(words ?? (isLate ? 'Сохранено. Неделя уже оплачена, в её сумму эта работа не войдёт' : holds ? 'Сохранено. Пока не покажете, клиент не видит сумму этой недели' : isNew ? 'Сохранено. Клиент пока не видит' : record.draft === 'changed' ? 'Сохранено. Клиент видит прежний вариант' : 'Сохранено'));
   },
 };
 const openEditor = (kind: AnyRecord['kind'], options: Parameters<typeof editor.openEditor>[2] = {}) => () => {
@@ -948,17 +949,23 @@ function paymentView(week: Week) {
   const select = el(
     'select',
     { className: status, 'aria-label': `Оплата, ${formatWeek(week.from)}` },
-    ...(['not_ready', 'ready'] as const).map((value) => el('option', { value, defaultSelected: value === status }, PAYMENT_LABELS[value])),
+    ...(['not_ready', 'ready', 'paid'] as const).map((value) => el('option', { value, defaultSelected: value === status }, PAYMENT_LABELS[value])),
   );
   select.onchange = async () => {
     const next = select.value;
-    const untimed = entriesOf(week.from).filter(({ content }) => content.hours === undefined).length;
-    const isAgreed = next !== 'ready' || !untimed ||
-      confirm(`Не записано время: ${plural(untimed, 'работа', 'работы', 'работ')}. В сумму они не войдут. Отметить неделю готовой к оплате?`);
+    const works = entriesOf(week.from);
+    const untimed = works.filter(({ content }) => content.hours === undefined).length;
+    const unseen = works.filter(({ draft }) => draft).length;
+    const missing = untimed ? `Не записано время: ${plural(untimed, 'работа', 'работы', 'работ')}. В сумму они не войдут. ` : '';
+    const hidden = unseen ? `Не показано клиенту: ${plural(unseen, 'работа или правка', 'работы или правки', 'работ или правок')}. В сумму они входят. ` : '';
+    const question = next === 'paid'
+      ? `${missing}${hidden}Отметить неделю оплаченной, ${formatMoney(payment.amount ?? 0)}? Сумма больше не изменится${works.every(({ draft }) => draft === 'new') ? '' : ', клиент увидит «Оплачено»'}`
+      : next === 'ready' && missing && `${missing}Отметить неделю готовой к оплате?`;
     await attempt(async () => {
-      if (!isAgreed) return;
-      await manage('pay', { week: week.from, status: next, shown: status });
-      say(next !== 'ready' ? 'Неделя не готова к оплате' : isHeldBack(data.weeks.find(({ from }) => from === week.from)!)
+      if (next === 'paid' && !payment.amount) return say('Сумма недели не посчитана. Проверьте время работ и ставки');
+      if (question && !confirm(question)) return;
+      await manage('pay', { week: week.from, status: next, shown: status, amount: payment.amount });
+      say(next === 'paid' ? 'Неделя оплачена' : next !== 'ready' ? 'Неделя не готова к оплате' : isHeldBack(data.weeks.find(({ from }) => from === week.from)!)
         ? 'Готово к оплате. Клиент увидит сумму, когда вы покажете всю неделю' : 'Готово к оплате. Клиент видит сумму');
     });
     // Still here when nothing has changed
@@ -1013,7 +1020,11 @@ function deskWeek(week: Week) {
   const fill = () => {
     const shots: Shot[] = [];
     const takeBack = async () => {
-      if (confirm('Снять отметку «Оплачено»? Клиент снова увидит неделю к оплате')) await manage('pay', { week: week.from, status: 'ready', shown: 'paid' });
+      // The client could mark only what was ready. A mark of the team may stand on a week that was not, and the client must not be asked to pay for it
+      const isOurs = data.team.includes(payment!.paid_by ?? '');
+      if (confirm(`Снять отметку «Оплачено»? ${isOurs ? 'Неделя станет «Не готово к оплате»' : 'Клиент снова увидит неделю к оплате'}`)) {
+        await manage('pay', { week: week.from, status: isOurs ? 'not_ready' : 'ready', shown: 'paid' });
+      }
     };
     const parts = payment?.parts ?? [];
     body.append(...present(
@@ -1023,7 +1034,7 @@ function deskWeek(week: Week) {
         payment?.hours ? el('span', {}, `Всего ${formatHours(payment.hours)}`) : null,
         ...(parts.length > 1 ? parts : []).map(({ name, amount, hours }) => el('span', {}, `${name}: ${sumOf(amount, hours)}`)),
         isHeldBack(week) && el('span', {}, 'Клиент увидит сумму, когда вы покажете всю неделю'),
-        payment?.status === 'paid' && el('span', {}, `Оплату отметил ${signOf(payment.paid_by, payment.paid_at)}`),
+        payment?.status === 'paid' && el('span', {}, `Отметка об оплате: ${signOf(payment.paid_by, payment.paid_at)}`),
         payment?.status === 'paid' && data.owner && el('button', { type: 'button', className: 'link', onclick: pressed(takeBack) }, 'Снять отметку'),
         waiting.length > 0 && el('button', { type: 'button', className: 'link', onclick: pressed(openShow(waiting)) }, `Показать неделю клиенту (${waiting.length})`),
       ),
@@ -1229,7 +1240,7 @@ function openHistory() {
   const aboutOf = (steps: Step[]) => {
     const [{ action, title, detail }] = steps as [Step];
     if (action === 'pay' && detail) {
-      const [week, status] = detail.split(' ') as [string, 'ready' | 'not_ready'];
+      const [week, status] = detail.split(' ') as [string, keyof typeof PAYMENT_LABELS];
       return `неделя ${formatWeek(week)}, ${PAYMENT_LABELS[status].toLowerCase()}`;
     }
     if (action === 'allow') return `«${detail}»`;
@@ -1543,7 +1554,7 @@ function weekView(week: Week, isOnly: boolean) {
           node.replaceChildren(...present(
             isPayable(week) && el('p', {}, `К оплате ${formatMoney(week.payment!.amount!)}`),
             isPayable(week) && payButton(week),
-            status === 'paid' && paid_at && el('p', { className: 'quiet' }, `Оплату отметил ${signOf(paid_by, paid_at)}`),
+            status === 'paid' && paid_at && el('p', { className: 'quiet' }, `Отметка об оплате: ${signOf(paid_by, paid_at)}`),
           ));
           node.hidden = !node.childElementCount;
         }, 'week-pay'));

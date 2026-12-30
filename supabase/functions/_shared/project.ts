@@ -776,10 +776,11 @@ async function closeComment(access: Access, input: Input): Promise<Result> {
   return open(access);
 }
 
-/** Also takes back a mistaken "paid". `shown` is the status on the screen: the client may have paid meanwhile */
+/** The team marks a week as paid too, when the client does not, and takes a mistaken mark back. `shown` is the status on the screen: the client may have paid meanwhile */
 async function setPayment(access: Access, input: Input): Promise<Result> {
   if (!isOwner(access)) return FORBIDDEN;
-  if (!isDay(input.week) || (input.status !== 'ready' && input.status !== 'not_ready')) return BAD;
+  const { status } = input;
+  if (!isDay(input.week) || (status !== 'not_ready' && status !== 'ready' && status !== 'paid')) return BAD;
   const [rows, rates, unfinished, known] = await Promise.all([
     findRecords(access, { week: input.week }),
     findRates(access),
@@ -788,8 +789,13 @@ async function setPayment(access: Access, input: Input): Promise<Result> {
   ]);
   if (known.error) throw known.error;
   if (!rows.length) return NOT_FOUND;
-  if (input.shown !== statusOf(input.week, known.data ?? undefined, unfinished, weekAmount(access, rows, rates))) return CHANGED;
-  const next = { status: input.status, amount: null, paid_by: null, paid_at: null };
+  const amount = weekAmount(access, rows, rates);
+  if (input.shown !== statusOf(input.week, known.data ?? undefined, unfinished, amount)) return CHANGED;
+  // Paid once, with the sum that was on the screen: from now on it stays as it is
+  if (status === 'paid' && (input.shown === 'paid' || !amount || input.amount !== amount)) return CHANGED;
+  const next = status === 'paid'
+    ? { status, amount, paid_by: access.person!.name, paid_at: new Date().toISOString() }
+    : { status, amount: null, paid_by: null, paid_at: null };
   const setting = known.data
     ? db.from('payments').update(next).eq('project_id', access.project_id).eq('week', input.week).eq('status', known.data.status)
     : db.from('payments').insert({ ...next, project_id: access.project_id, week: input.week });
@@ -797,7 +803,7 @@ async function setPayment(access: Access, input: Input): Promise<Result> {
   if (error?.code === '23505') return CHANGED;
   if (error) throw error;
   if (!data.length) return CHANGED;
-  await log(access, 'pay', { detail: `${input.week} ${input.status}` });
+  await log(access, 'pay', { detail: `${input.week} ${status}` });
   return open(access);
 }
 

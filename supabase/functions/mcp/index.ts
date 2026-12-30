@@ -14,11 +14,15 @@ const INSTRUCTIONS = `Страницы проектов androsov.art: что к�
 
 Порядок: list_projects, get_rules, read_project. Сделанная работа: save_work, задача: save_task, материал: save_material. Файлы: get_upload_addresses. Новый проект: start_project. Переименовать проект, удалить запись, создать ссылку для клиента или отметить оплату ты не можешь: это человек делает сам на странице androsov.art/project/. Новых людей приглашает Артём.`;
 
+/** Where a person sees the project after the sign-in. A client has a link of their own */
+const pageFor = (slug: string) => `https://androsov.art/project/#${slug}`;
+
 const FILES = `Файлы загружаешь сам со своего компьютера.
 1. У каждой картинки, кроме неё самой (original), нужны лёгкие копии с теми же пропорциями: view, длинная сторона до ${VIEW_SIDE} px, и thumb, до ${THUMB_SIDE} px. Формат webp, jpeg или png; у картинки с прозрачностью png или webp. Не увеличивай. Если original не больше ${VIEW_SIDE} px и легче 700 КБ, view не нужна. На Mac: sips -Z ${THUMB_SIDE} -s format jpeg -s formatOptions 80 "a.png" --out "a.thumb.jpg". На Windows сделай такие же копии тем, что есть (например, Python с Pillow)
 2. Посчитай sha256 каждого файла: shasum -a 256 "a.png" "a.thumb.jpg", на Windows Get-FileHash
 3. get_upload_addresses вернёт для каждого имя file и готовую команду. Адрес одноразовый. Если address пустой, такой файл уже загружен. Команде нужна сеть: если она закрыта, попроси у человека разрешение на загрузку. В PowerShell пиши curl.exe вместо curl.
 4. Передай имена file в save_work или save_material.
+Картинкой может быть jpg, png, webp или svg. Адрес выдаётся для любого файла, а вид картинки проверяется, когда сохраняешь запись. gif, avif и heic сначала переведи в jpg или png либо приложи файлом (type: file).
 Перед загрузкой открой файл и проверь, что внутри нет лишнего: сервер содержимое не читает. Файл до 50 МБ, тяжелее положи на Google Диск и дай ссылку.`;
 
 // ---------- answers ----------
@@ -110,6 +114,8 @@ function holdsPayment({ records, weeks }: Page, id: string) {
     // Marked by hand it stays ready for the team
     (status === 'ready' || (status === 'not_ready' && isOver));
 }
+
+const timeNote = (given: number, kept: number) => `Время: ${String(kept).replace('.', ',')} ч${given === kept ? '' : ', округлено до сотых'}.`;
 
 /** What a record still lacks. The agent looks for it by itself and asks only for the rest */
 function missingIn({ kind, content }: Shown, areas: string[]) {
@@ -317,9 +323,12 @@ function serverFor(person: { id: string; name: string }, via: string) {
       const saved = page.records.find((one) => one.id === id);
       const areas = [...new Set(page.records.flatMap(({ content }) => (typeof content.area === 'string' && content.area) || []))];
       return say([
-        `Сохранено черновиком, id ${id}. Клиент этого пока не видит.`,
+        `Сохранено черновиком, id ${id}. Клиент этого пока не видит. Человеку посмотреть: ${pageFor(project)}`,
+        ...(typeof fields.hours === 'number' && saved ? [timeNote(fields.hours, saved.content.hours as number)] : []),
         ...(saved && kind === 'entry' && holdsPayment(page, id)
           ? ['ВАЖНО, скажи человеку: эта неделя ждёт оплаты, и пока новая работа не показана, клиент не видит сумму и не может отметить неделю оплаченной.'] : []),
+        ...(saved && !record && page.weeks.some(({ from, payment }) => from === saved.week && payment.status === 'paid')
+          ? ['ВАЖНО, скажи человеку: эта неделя уже оплачена, в её сумму новая работа не войдёт.'] : []),
         ...(saved ? remindOf(saved, areas) : []),
       ].join(' '));
     });
@@ -338,10 +347,10 @@ function serverFor(person: { id: string; name: string }, via: string) {
 
   server.registerTool('list_projects', {
     title: 'Мои проекты',
-    description: 'Проекты, в которых участвует человек',
+    description: 'Проекты, в которых участвует человек. page: адрес проекта для своих, после входа. Клиенту его не давай и в запись не вставляй',
     inputSchema: z.object({}),
     annotations: READS,
-  }, async () => say({ me: person.name, projects: await projectsOf(person) }));
+  }, async () => say({ me: person.name, projects: (await projectsOf(person)).map((one) => ({ ...one, page: pageFor(one.slug) })) }));
 
   server.registerTool('start_project', {
     title: 'Новый проект',
@@ -471,7 +480,7 @@ function serverFor(person: { id: string; name: string }, via: string) {
       day: z.iso.date().optional().describe('День работы, ГГГГ-ММ-ДД'),
       text: line(3000, 'Подробности простыми словами'),
       area: line(60, 'Направление. Возьми такое же, как у похожих работ в read_records'),
-      hours: z.number().min(0).max(100).optional().describe('Часы, которые назвал человек. Не назвал: не передавай и спроси'),
+      hours: z.number().min(0).max(100).optional().describe('Часы числом, как назвал человек: 15 минут это 0.25. Хранятся до сотых. Не назвал: не передавай и спроси'),
       note: line(100, 'Пометка о времени для своих, клиент её не видит'),
       add, remove, answer,
     }),
