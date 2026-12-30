@@ -42,7 +42,8 @@ interface Person {
 /** Who is asking and what they may see */
 export interface Access {
   project_id: string;
-  projects: { name: string; client: string | null };
+  /** `context`: notes of the team for the agents, never for a client */
+  projects: { name: string; client: string | null; context: string };
   /** null opens the whole project */
   week: string | null;
   /** sees drafts, writes nothing */
@@ -115,7 +116,7 @@ export async function accessByKey(key: unknown): Promise<Access | null> {
   if (typeof key !== 'string' || !/^[\w-]{43}$/.test(key)) return null;
   const { data, error } = await db
     .from('project_links')
-    .select('id, project_id, week, preview, manage, projects!inner(name, client)')
+    .select('id, project_id, week, preview, manage, projects!inner(name, client, context)')
     .eq('key_hash', await hashOf(key))
     .is('disabled_at', null)
     .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
@@ -171,7 +172,7 @@ export async function accessOf(person: { id: string; name: string }, slug: unkno
   if (typeof slug !== 'string') return null;
   const { data, error } = await db
     .from('members')
-    .select('role, project_id, projects!inner(slug, name, client)')
+    .select('role, project_id, projects!inner(slug, name, client, context)')
     .eq('person_id', person.id)
     .eq('projects.slug', slug)
     .maybeSingle();
@@ -179,7 +180,7 @@ export async function accessOf(person: { id: string; name: string }, slug: unkno
   if (!data) return null;
   const { role, project_id, projects } = data as unknown as { role: Person['role']; project_id: string; projects: Access['projects'] };
   return {
-    project_id, projects: { name: projects.name, client: projects.client },
+    project_id, projects: { name: projects.name, client: projects.client, context: projects.context },
     week: null, preview: false, manage: true, link: null, person: { ...person, role }, via,
   };
 }
@@ -349,6 +350,7 @@ async function open(access: Access): Promise<Result> {
         me: access.person?.name ?? null,
         owner: isOwner(access),
         crew: team.map(({ id, name }) => ({ id, name, ...rateFor(id) })),
+        context: access.projects.context,
       }),
       weeks: weeks.map((week) => {
         if (!withMoney) return { from: week, payment: null };
@@ -828,6 +830,7 @@ async function clientLinks(access: Access, input: Input): Promise<Result> {
 
 const MAX_RATE = 10_000;
 const MAX_CREW = 20;
+export const MAX_CONTEXT = 4000;
 /** The first rate counts for all works, also for those done before the project was started here */
 const FIRST_DAY = '2000-01-01';
 const lineOf = (value: unknown, limit: number) => (typeof value === 'string' ? cleanText(value.replace(/\s+/g, ' '), limit) : null);
@@ -843,14 +846,20 @@ interface Mate {
 interface Settings {
   name?: string;
   client?: string;
+  /** notes for the agents: where the files are, what is important to know */
+  context?: string;
   /** who joins or gets another rate */
   crew: Mate[];
   /** who leaves */
   gone: string[];
 }
 /** Null when something does not fit */
-function settingsFrom({ name, client, crew = [], gone = [] }: Input): Settings | null {
-  const words = { ...(name !== undefined && { name: lineOf(name, 80) }), ...(client !== undefined && { client: lineOf(client, 60) }) };
+function settingsFrom({ name, client, context, crew = [], gone = [] }: Input): Settings | null {
+  const words = {
+    ...(name !== undefined && { name: lineOf(name, 80) }), ...(client !== undefined && { client: lineOf(client, 60) }),
+    // They can be emptied
+    ...(context !== undefined && { context: typeof context === 'string' && !context.trim() ? '' : cleanText(context, MAX_CONTEXT) }),
+  };
   if (Object.values(words).includes(null)) return null;
   if (!Array.isArray(crew) || !Array.isArray(gone) || crew.length + gone.length > MAX_CREW || !gone.every(isUuid)) return null;
   // Somebody is already in tomorrow
@@ -925,9 +934,12 @@ async function settings(access: Access, input: Input): Promise<Result> {
   const [team, rates, known, mates] = await Promise.all([
     findTeam(access.project_id), findRates(access), isByLink ? [] : membershipsOf(person), isByLink ? [] : matesOf(person),
   ]);
-  const { name: old_name, client: old_client } = access.projects;
+  const { name: old_name, client: old_client, context: old_context } = access.projects;
   const name = wanted.name === old_name ? undefined : wanted.name;
   const client = wanted.client === old_client ? undefined : wanted.client;
+  const context = wanted.context === old_context ? undefined : wanted.context;
+  // Written over a text that is no longer there: somebody has changed the notes meanwhile, and the history does not keep them
+  if (context !== undefined && input.context_was !== undefined && input.context_was !== old_context) return CHANGED;
   refuseSameName(known, access.project_id, name);
   // A day is chosen for another rate of a member; if they are not here any more, the page is out of date
   if (wanted.crew.some(({ id, since }) => since && !team.some((one) => one.id === id))) return CHANGED;
@@ -936,12 +948,13 @@ async function settings(access: Access, input: Input): Promise<Result> {
   const notes = [
     ...(name ? [`название было «${old_name}», стало «${name}»`] : []),
     ...(client ? [`клиент был «${old_client ?? ''}», стал «${client}»`] : []),
+    ...(context === undefined ? [] : ['изменены заметки для агентов']),
     ...changes.notes,
   ];
   if (notes.length) {
     const { error } = await db.rpc('set_project', {
       project: access.project_id, person: person.id, new_slug: null, new_name: name ?? null, new_client: client ?? null,
-      crew: changes.crew, gone: changes.gone.map(({ id }) => id), notes,
+      crew: changes.crew, gone: changes.gone.map(({ id }) => id), notes, new_context: context ?? null, via: access.via,
     });
     if (error?.code === '42501') return FORBIDDEN;
     if (error?.code === '23503' && error.message.includes('"rates"')) return CHANGED;
@@ -949,27 +962,29 @@ async function settings(access: Access, input: Input): Promise<Result> {
     if (error?.code === '23503') throw new Problem(`Убрать нельзя, в проекте есть записи: ${changes.gone.map((one) => one.name).join(', ')}`);
     if (error) throw error;
   }
-  return open({ ...access, projects: { name: name ?? old_name, client: client ?? old_client } });
+  return open({ ...access, projects: { name: name ?? old_name, client: client ?? old_client, context: context ?? old_context } });
 }
 
 /**
- * A new project of the person who starts it. The page names it itself (`id`), so a repeated request makes no second one.
- * The address always has an ending: without it a taken name would tell about a project of somebody else
+ * A new project of the person who starts it. Who asks for it names it (`id`), so a repeated request makes no second one.
+ * The address always has an ending: without it a taken name would tell about a project of somebody else.
+ * `isTrial`: only says whether it can be started, an agent asks its person after that
  */
-export const startProject = (person: { id: string; name: string }, input: Input) => explained(async () => {
+export const startProject = (person: { id: string; name: string }, input: Input, { via = null as string | null, isTrial = false } = {}) => explained(async () => {
   const wanted = settingsFrom(input);
   if (!isUuid(input.id) || !wanted?.name || !wanted.client || wanted.gone.length) return BAD;
   const known = await membershipsOf(person);
   const mine = known.find((one) => one.id === input.id);
-  // The page repeats the very same request until it has the answer
+  // The very same request is repeated until there is an answer
   if (mine) return { status: 201, body: { slug: mine.slug } };
   refuseSameName(known, input.id, wanted.name);
   const changes = compare(person, wanted, [{ ...person, role: 'owner' }], [], await matesOf(person));
   if (!changes) return BAD;
+  if (isTrial) return { status: 200, body: {} };
   const slug = `${slugOf(wanted.name) || 'project'}-${crypto.randomUUID().slice(0, 5)}`;
   const { error } = await db.rpc('set_project', {
     project: input.id, person: person.id, new_slug: slug, new_name: wanted.name, new_client: wanted.client,
-    crew: changes.crew, gone: [], notes: ['создан', ...changes.notes],
+    crew: changes.crew, gone: [], notes: ['создан', ...changes.notes], new_context: wanted.context ?? null, via,
   });
   // The first attempt is still on its way, or somebody has this address already: one more press puts it right
   if (error?.code === '23505') return CHANGED;

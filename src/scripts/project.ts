@@ -785,8 +785,8 @@ async function openProject(isNew: boolean) {
   const { openProject } = await import('./settings');
   const door = { ask, explain, people };
   if (isNew) return openProject(door, null, (slug) => location.assign(`#${slug}`));
-  const { project: name, client, crew = [], me = '', records } = data;
-  const now = { name, client, crew, me, authors: new Set(records.map(({ person }) => person)), isSeen: records.some(({ draft }) => draft !== 'new') };
+  const { project: name, client, crew = [], me = '', context = '', records } = data;
+  const now = { name, client, crew, me, context, authors: new Set(records.map(({ person }) => person)), isSeen: records.some(({ draft }) => draft !== 'new') };
   openProject(door, now, (fresh) => {
     data = fresh as Project;
     projects = projects.map((one) => (one.slug === project ? { ...one, name: data.project } : one));
@@ -1191,7 +1191,7 @@ function openAgents() {
   };
   openPanel(
     'Мои агенты',
-    el('p', { className: 'quiet' }, 'Агент работает от вашего имени: читает проекты и пишет черновики. Клиенту он показывает только то, что вы подтвердили'),
+    el('p', { className: 'quiet' }, 'Агент работает от вашего имени: читает проекты и пишет черновики. Завести новый проект или показать что-то клиенту он может, только когда вы подтвердите'),
     el(
       'div',
       { className: 'fresh' },

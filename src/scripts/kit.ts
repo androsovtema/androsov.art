@@ -128,6 +128,8 @@ export interface Project {
   me?: string;
   owner?: boolean;
   crew?: Mate[];
+  /** notes for the agents, the client does not get them */
+  context?: string;
   weeks: Week[];
   records: AnyRecord[];
   comments: Comment[];

@@ -20,6 +20,8 @@ export interface Current {
   client: string;
   crew: Mate[];
   me: string;
+  /** Notes for the agents */
+  context: string;
   /** Those whose records are here cannot leave */
   authors: Set<string>;
   /** The client reads something here already */
@@ -96,6 +98,8 @@ export function openProject(door: Door, now: Current | null, done: (answer: Proj
 
   const name = line('name', 'Название', now?.name ?? '', 80);
   const client = line('client', 'Клиент', now?.client ?? '', 60);
+  const context = line('context', 'Заметки для агентов', now?.context ?? '', 4000, 4);
+  const noted = () => context.querySelector('textarea')!.value.trim();
   const written = (field: HTMLElement) => field.querySelector('input')!.value.replace(/\s+/g, ' ').trim();
   const rights = el('p', { className: 'quiet', hidden: true });
   const recount = el('p', { className: 'quiet', hidden: true }, 'Работы с этого дня пересчитаются по новой ставке. Оплаченные недели останутся как есть');
@@ -132,6 +136,7 @@ export function openProject(door: Door, now: Current | null, done: (answer: Proj
       recount,
       el('p', { className: 'quiet' }, 'Клиент ставок не видит. Без ставки сумма недели не посчитается'),
     ),
+    el('div', { className: 'field' }, context, el('p', { className: 'quiet' }, 'Где лежат файлы и таблицы, что важно знать. Клиент этого не видит')),
   );
   const form = el('form', { noValidate: true }, head(label), el('div', { className: 'fields' }, body), foot);
   form.addEventListener('input', () => {
@@ -156,6 +161,7 @@ export function openProject(door: Door, now: Current | null, done: (answer: Proj
     return {
       ...(written(name) !== now?.name && { name: written(name) }),
       ...(written(client) !== now?.client && { client: written(client) }),
+      ...(noted() !== (now?.context ?? '') && { context: noted(), ...(now && { context_was: now.context }) }),
       ...(crew.length && { crew }),
       ...(gone.length && { gone }),
     };
@@ -198,7 +204,7 @@ export function openProject(door: Door, now: Current | null, done: (answer: Proj
       drawFoot();
       send.focus();
       problem.textContent = isRefused
-        ? door.explain(error, { 409: 'Проект уже изменили. Обновите страницу' })
+        ? door.explain(error, { 409: 'Проект уже изменили. Скопируйте, что написали, и обновите страницу' })
         : 'Ответ не пришёл. Проверьте интернет и нажмите ещё раз, дважды не сохранится';
     }
   });
